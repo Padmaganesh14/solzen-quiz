@@ -142,6 +142,7 @@ function DailyProblemItem({ item }: { item: DailyProblemView }) {
       else showRewards(res.rewards);
       qc.invalidateQueries({ queryKey: GAMIFICATION_KEY });
       qc.invalidateQueries({ queryKey: ['student', 'achievements'] });
+      qc.invalidateQueries({ queryKey: ['notifications'] });
     },
     onError: (e) => toast.error(errorMessage(e, 'Your answer could not be saved')),
   });
@@ -198,26 +199,11 @@ function DailyProblemItem({ item }: { item: DailyProblemView }) {
   );
 }
 
-export function DailyProblemCard({ items }: { items: DailyProblemView[] }) {
-  const firstOpen = Math.max(0, items.findIndex((i) => i.available && !i.answered));
-  const [index, setIndex] = useState(firstOpen);
-  const item = items[Math.min(index, items.length - 1)];
+export function DailyProblemCard({ item }: { item: DailyProblemView | null }) {
   return (
     <Card
       title={<span className="inline-flex items-center gap-2"><Lightbulb className="h-4 w-4 text-gold-600" aria-hidden /> Problem of the Day</span>}
-      action={
-        items.length > 1 ? (
-          <div className="flex gap-1" role="tablist" aria-label="Class">
-            {items.map((i, n) => (
-              <button key={i.classId} role="tab" aria-selected={n === index} onClick={() => setIndex(n)} className={clsx('rounded-md px-2 py-1 text-[12px]', n === index ? 'bg-forest text-white' : 'text-ink-muted hover:bg-forest-50')}>
-                {i.className}
-              </button>
-            ))}
-          </div>
-        ) : item ? (
-          <span className="text-[12.5px] text-ink-muted">{item.className}</span>
-        ) : null
-      }
+      action={item ? <span className="text-[12.5px] text-ink-muted">{item.className}</span> : null}
     >
       {item ? <DailyProblemItem key={item.classId + item.id} item={item} /> : <EmptyState icon={Lightbulb} title="No problem today" description="You’re not in a class yet." />}
     </Card>
@@ -303,7 +289,7 @@ export function GamificationStrip() {
           </div>
         )}
       </div>
-      <DailyProblemCard items={g.data.dailyProblems} />
+      <DailyProblemCard item={g.data.dailyProblem} />
     </section>
   );
 }

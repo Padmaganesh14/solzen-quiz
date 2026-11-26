@@ -10,7 +10,7 @@ import { publicUser } from '../../services/accounts';
 import { audit } from '../../services/audit';
 import { feedbackPolicy, gradeAnswer, gradeAttempt } from '../../services/grading';
 import { studentProgress } from '../../services/progress';
-import { badgesFor, institutionGamification, onAttemptGraded, onDailyProblemAnswered, studentDailyProblems, studentView, summaryFor, todayFor, xpHistory } from '../../services/gamification';
+import { badgesFor, institutionGamification, onAttemptGraded, onDailyProblemAnswered, studentDailyProblem, studentView, todaysClassFor, summaryFor, todayFor, xpHistory } from '../../services/gamification';
 
 export const studentRouter = Router();
 studentRouter.use(...guard('student'));
@@ -439,8 +439,8 @@ studentRouter.get(
     const ctx = tenantOf(req);
     const cfg = await institutionGamification(ctx.institutionId);
     const day = todayFor(cfg.timezone);
-    if (!cfg.enabled) return ok(res, { enabled: false, day, items: [] });
-    ok(res, { enabled: true, day, items: await studentDailyProblems(ctx.institutionId, ctx.userId, day) });
+    if (!cfg.enabled) return ok(res, { enabled: false, day, item: null });
+    ok(res, { enabled: true, day, item: await studentDailyProblem(ctx.institutionId, ctx.userId, day) });
   }),
 );
 
@@ -460,7 +460,11 @@ studentRouter.post(
     let response = await DailyProblemResponse.findOne({ studentId: ctx.userId, dailyProblemId: dp._id }).lean();
     let alreadyAnswered = Boolean(response);
     if (!response) {
-      if (dp.day !== todayFor(cfg.timezone)) throw conflict('This Problem of the Day has closed');
+      const today = todayFor(cfg.timezone);
+      if (dp.day !== today) throw conflict('This Problem of the Day has closed');
+      // Only today's rotated class problem can be answered: one Problem of the Day per student.
+      const todays = await todaysClassFor(ctx.institutionId, ctx.userId, today);
+      if (!todays?._id.equals(dp.classId)) throw notFound('Problem not found');
       if (!dp.options.some((o) => o.id === selected)) throw badRequest('Unknown option');
       try {
         // Graded on the server from the snapshotted key; one attempt per student (unique index).

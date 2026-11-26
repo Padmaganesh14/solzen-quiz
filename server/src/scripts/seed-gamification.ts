@@ -7,7 +7,7 @@ import { addDays, dailyProblemFor, dayKey, onAttemptGraded, onDailyProblemAnswer
  * Problem-of-the-Day answers, so the demo student has XP, a level, a streak, badges and missions.
  */
 
-export async function seedGamification(institutionId: Types.ObjectId, classId: Types.ObjectId, studentIds: Types.ObjectId[]) {
+export async function seedGamification(institutionId: Types.ObjectId, classId: Types.ObjectId, studentIds: Types.ObjectId[], potdDays = 6) {
   const inst = await Institution.findById(institutionId).select('timezone').lean();
   const tz = inst?.timezone ?? 'Asia/Kolkata';
   const klass = await Class.findById(classId).select('name subjectIds').lean();
@@ -15,11 +15,11 @@ export async function seedGamification(institutionId: Types.ObjectId, classId: T
   const today = dayKey(new Date(), tz);
 
   const events: Array<{ at: Date; run: () => Promise<unknown> }> = [];
-  const attempts = await QuizAttempt.find({ institutionId, status: 'submitted' }).select('_id submittedAt').lean();
+  const attempts = await QuizAttempt.find({ institutionId, status: 'submitted', studentId: { $in: studentIds } }).select('_id submittedAt').lean();
   for (const a of attempts) events.push({ at: a.submittedAt!, run: () => onAttemptGraded(a) });
 
-  // Problems of the Day for the last six days (not today, so the demo student can answer it live).
-  for (let back = 6; back >= 1; back--) {
+  // Problems of the Day for the last `potdDays` days (not today, so the demo student can answer it live).
+  for (let back = potdDays; back >= 1; back--) {
     const day = addDays(today, -back);
     const dp = await dailyProblemFor(institutionId, klass, day, true);
     if (!dp) continue;
@@ -27,6 +27,7 @@ export async function seedGamification(institutionId: Types.ObjectId, classId: T
       // The first student answers every day (a 6-day streak); others answer some days.
       if (i > 0 && (back + i) % 3 === 0) continue;
       const selected = (back + i) % 4 === 0 ? dp.options.find((o) => o.id !== dp.correctOptionId)!.id : dp.correctOptionId;
+      // Mid-morning local time; the demo institutions use Asia/Kolkata.
       const answeredAt = new Date(`${day}T${String(9 + i).padStart(2, '0')}:30:00+05:30`);
       const response = await DailyProblemResponse.create({ institutionId, dailyProblemId: dp._id, classId, studentId, day, selectedOptionId: selected, isCorrect: selected === dp.correctOptionId, answeredAt });
       events.push({ at: answeredAt, run: () => onDailyProblemAnswered(response) });

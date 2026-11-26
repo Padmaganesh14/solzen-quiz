@@ -47,6 +47,11 @@ describe('XP awards on graded attempts', () => {
     expect(rewards.streak).toMatchObject({ current: 1, extended: true });
 
     const again = await student.post(`/api/student/attempts/${attemptId}/submit`).expect(200);
+    // Badge notifications appear in the existing notifications list, linking to Achievements.
+    const notes = (await student.get('/api/notifications').expect(200)).body.data;
+    const badgeNote = notes.items.find((n: { type: string; title: string }) => n.type === 'badge_earned' && n.title.includes('First steps'));
+    expect(badgeNote).toMatchObject({ link: '/student/achievements' });
+    expect(notes.unread).toBeGreaterThanOrEqual(2);
     expect(again.body.data.alreadySubmitted).toBe(true);
     expect(again.body.data.rewards).toEqual(rewards);
     expect(await XpEvent.countDocuments({ studentId: w.a.students[0]._id, sourceType: 'attempt' })).toBe(3);
@@ -108,6 +113,10 @@ describe('XP awards on graded attempts', () => {
     expect((await onAttemptGraded(next.attempt))!.xpGained).toBe(250);
     const stats = await StudentStats.findOne({ studentId: sid }).lean();
     expect(stats!.personalBests!.mostXpInADay).toBe(500);
+    const { Notification } = await import('../src/models');
+    const levelUps = await Notification.find({ userId: sid, type: 'level_up' }).lean();
+    expect(levelUps.length).toBeGreaterThan(0);
+    expect(levelUps.map((n) => n.title)).toContain(`You reached level ${stats!.level}`);
     await expectLedgerConsistent(sid);
   });
 
@@ -148,7 +157,7 @@ describe('XP awards on graded attempts', () => {
     const student = await loginAs('alpha.s1', 'student');
     const res = await student.get('/api/student/gamification').expect(200);
     expect(res.body.data.enabled).toBe(false);
-    expect((await student.get('/api/student/daily-problem').expect(200)).body.data).toMatchObject({ enabled: false, items: [] });
+    expect((await student.get('/api/student/daily-problem').expect(200)).body.data).toMatchObject({ enabled: false, item: null });
   });
 });
 
@@ -239,7 +248,7 @@ describe('Problem of the Day', () => {
     await seedWorld();
     const student = await loginAs('alpha.s1', 'student');
     const res = await student.get('/api/student/daily-problem').expect(200);
-    expect(res.body.data.items).toEqual([expect.objectContaining({ available: false, id: null })]);
+    expect(res.body.data.item).toEqual(expect.objectContaining({ available: false, id: null }));
   });
 
   it('picks one problem per class per day, hides the answer until answered and allows one attempt', async () => {
@@ -248,8 +257,8 @@ describe('Problem of the Day', () => {
     const [s1, s2] = await Promise.all([loginAs('alpha.s1', 'student'), loginAs('alpha.s2', 'student')]);
     const [r1, r2] = await Promise.all([s1.get('/api/student/daily-problem'), s2.get('/api/student/daily-problem')]);
     expect(await DailyProblem.countDocuments({ classId: w.a.klass._id })).toBe(1);
-    const p1 = r1.body.data.items[0];
-    expect(p1.id).toBe(r2.body.data.items[0].id);
+    const p1 = r1.body.data.item;
+    expect(p1.id).toBe(r2.body.data.item.id);
     expect(p1.result).toBeUndefined();
     expect(JSON.stringify(p1)).not.toContain('correctOptionId');
     expect(JSON.stringify(p1)).not.toContain('explanation');
@@ -267,9 +276,42 @@ describe('Problem of the Day', () => {
     expect(await DailyProblemResponse.countDocuments({})).toBe(2);
     await expectLedgerConsistent(w.a.students[0]._id);
 
-    const view = (await s1.get('/api/student/daily-problem').expect(200)).body.data.items[0];
+    const view = (await s1.get('/api/student/daily-problem').expect(200)).body.data.item;
     expect(view.answered).toBe(true);
     expect(view.result.explanation).toBeTruthy();
+  });
+
+  it('shows one problem per student, rotating across their classes by day', async () => {
+    const w = await seedWorld();
+    const { Class, Enrollment, Subject } = await import('../src/models');
+    const { rotatedClass, studentClasses } = await import('../src/services/gamification');
+    // Give the second class a subject and questions, and enrol student 1 in both classes.
+    const physics = await Subject.create({ institutionId: w.a.inst._id, name: 'Physics' });
+    await Class.updateOne({ _id: w.a.otherClass._id }, { subjectIds: [physics._id] });
+    await Enrollment.create({ institutionId: w.a.inst._id, classId: w.a.otherClass._id, studentId: w.a.students[0]._id });
+    await makeVersion(w.a, ['Medium', 'Medium']);
+    await makeVersion({ ...w.a, subject: physics, klass: w.a.otherClass }, ['Easy', 'Easy']);
+
+    const classes = await studentClasses(w.a.inst._id, w.a.students[0]._id);
+    expect(classes).toHaveLength(2);
+    // Consecutive days alternate between the two classes.
+    expect(rotatedClass(classes, '2026-11-26')!._id.equals(rotatedClass(classes, '2026-11-27')!._id)).toBe(false);
+    expect(rotatedClass(classes, '2026-11-26')!._id.equals(rotatedClass(classes, '2026-11-28')!._id)).toBe(true);
+
+    const student = await loginAs('alpha.s1', 'student');
+    const res = (await student.get('/api/student/daily-problem').expect(200)).body.data;
+    const expected = rotatedClass(classes, res.day)!;
+    expect(res.item.classId).toBe(expected._id.toString());
+    const summary = (await student.get('/api/student/gamification').expect(200)).body.data;
+    expect(summary.dailyProblem.id).toBe(res.item.id);
+
+    // The other class's problem (visible to its other students) cannot be answered as a second one.
+    const otherId = expected._id.equals(w.a.klass._id) ? w.a.otherClass._id : w.a.klass._id;
+    const { dailyProblemFor } = await import('../src/services/gamification');
+    const otherClass = (await Class.findById(otherId).lean())!;
+    const other = await dailyProblemFor(w.a.inst._id, otherClass, res.day, true);
+    await student.post('/api/student/daily-problem', { dailyProblemId: other!._id.toString(), selectedOptionId: 'A' }).expect(404);
+    await student.post('/api/student/daily-problem', { dailyProblemId: res.item.id, selectedOptionId: 'A' }).expect(200);
   });
 
   it('does not repeat a question for the same class within 30 days', async () => {
@@ -280,7 +322,7 @@ describe('Problem of the Day', () => {
     const q = version.questions[0];
     await DailyProblem.create({ institutionId: w.a.inst._id, classId: w.a.klass._id, day: addDays(today, -3), quizVersionId: version._id, qid: q.qid, questionHash: q.questionHash, pickedBy: 'auto', question: q.question, options: q.options, correctOptionId: q.correctOptionId, explanation: q.explanation });
     const student = await loginAs('alpha.s1', 'student');
-    const item = (await student.get('/api/student/daily-problem').expect(200)).body.data.items[0];
+    const item = (await student.get('/api/student/daily-problem').expect(200)).body.data.item;
     expect(item.question).toBe(version.questions[1].question);
   });
 
@@ -306,7 +348,7 @@ describe('Problem of the Day', () => {
     await teacher.put(`${url}?date=${addDays(today.today, -1)}`, { quizVersionId: version._id.toString(), qid: 'q1' }).expect(400);
 
     const student = await loginAs('alpha.s1', 'student');
-    const item = (await student.get('/api/student/daily-problem').expect(200)).body.data.items[0];
+    const item = (await student.get('/api/student/daily-problem').expect(200)).body.data.item;
     expect(item.question).toBe(target.question);
     await student.post('/api/student/daily-problem', { dailyProblemId: item.id, selectedOptionId: 'B' }).expect(200);
     await teacher.put(url, { quizVersionId: version._id.toString(), qid: 'q1' }).expect(409);
@@ -316,11 +358,11 @@ describe('Problem of the Day', () => {
     const w = await seedWorld();
     await makeVersion(w.a, ['Medium', 'Medium']);
     const student = await loginAs('alpha.s1', 'student');
-    const item = (await student.get('/api/student/daily-problem').expect(200)).body.data.items[0];
+    const item = (await student.get('/api/student/daily-problem').expect(200)).body.data.item;
     await student.post('/api/student/daily-problem', { dailyProblemId: item.id, selectedOptionId: 'A' }).expect(200);
     const summary = (await student.get('/api/student/gamification').expect(200)).body.data;
     expect(summary.streak).toMatchObject({ current: 1, activeToday: true });
-    expect(summary.dailyProblems[0].answered).toBe(true);
+    expect(summary.dailyProblem.answered).toBe(true);
 
     const teacher = await loginAs('alpha.teacher', 'teacher');
     const eng = (await teacher.get(`/api/teacher/classes/${w.a.klass._id}/engagement`).expect(200)).body.data;
@@ -337,7 +379,7 @@ describe('gamification tenancy and permissions', () => {
     await makeVersion(w.b, ['Medium', 'Medium']);
     const alpha = await loginAs('alpha.s1', 'student');
     const beta = await loginAs('beta.s1', 'student');
-    const alphaItem = (await alpha.get('/api/student/daily-problem').expect(200)).body.data.items[0];
+    const alphaItem = (await alpha.get('/api/student/daily-problem').expect(200)).body.data.item;
 
     // A student of another institution, or another class, cannot answer the problem.
     await beta.post('/api/student/daily-problem', { dailyProblemId: alphaItem.id, selectedOptionId: 'A' }).expect(404);

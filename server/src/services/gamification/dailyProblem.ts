@@ -6,7 +6,7 @@ import { badRequest, conflict, isDuplicateKeyError, notFound } from '../../lib/e
 import { Class, Enrollment, Subject } from '../../models/Academic';
 import { DailyProblem, DailyProblemResponse, type DailyProblemDoc } from '../../models/Gamification';
 import { Quiz, QuizVersion } from '../../models/Quiz';
-import { addDays } from './time';
+import { addDays, dayIndex } from './time';
 
 type Id = Types.ObjectId;
 interface ClassLike {
@@ -118,10 +118,23 @@ export async function overrideDailyProblem(institutionId: Id, klass: ClassLike, 
   }
 }
 
-/** The student's classes that can have a Problem of the Day. */
+/** The student's classes that can have a Problem of the Day, in a stable order (by id). */
 export async function studentClasses(institutionId: Id, studentId: Id) {
   const classIds = await Enrollment.find({ institutionId, studentId }).distinct('classId');
-  return Class.find({ _id: { $in: classIds }, institutionId, status: 'active' }).select('name subjectIds').sort({ name: 1 }).lean();
+  return Class.find({ _id: { $in: classIds }, institutionId, status: 'active' }).select('name subjectIds').sort({ _id: 1 }).lean();
+}
+
+/**
+ * A student sees one Problem of the Day. In several classes, it rotates across them by day:
+ * class index = (days since epoch) mod (number of classes), so every class comes round in turn.
+ */
+export function rotatedClass<T extends { _id: Id }>(classes: T[], day: string): T | null {
+  if (!classes.length) return null;
+  return classes[dayIndex(day) % classes.length];
+}
+
+export async function todaysClassFor(institutionId: Id, studentId: Id, day: string) {
+  return rotatedClass(await studentClasses(institutionId, studentId), day);
 }
 
 /** Student-facing view: the answer and explanation appear only once the student has answered. */
@@ -145,14 +158,11 @@ export function studentView(klass: { _id: Id; name: string }, day: string, dp: D
   };
 }
 
-export async function studentDailyProblems(institutionId: Id, studentId: Id, day: string) {
-  const classes = await studentClasses(institutionId, studentId);
-  const problems = await Promise.all(classes.map((c) => dailyProblemFor(institutionId, c, day, true)));
-  const ids = problems.filter(Boolean).map((p) => p!._id);
-  const responses = await DailyProblemResponse.find({ studentId, dailyProblemId: { $in: ids } }).lean();
-  return classes.map((c, i) => {
-    const dp = problems[i];
-    const r = dp ? responses.find((x) => x.dailyProblemId.equals(dp._id)) : undefined;
-    return studentView(c, day, dp, r ?? null);
-  });
+/** The student's single problem for `day` (null when they are in no active class). */
+export async function studentDailyProblem(institutionId: Id, studentId: Id, day: string): Promise<DailyProblemView | null> {
+  const klass = await todaysClassFor(institutionId, studentId, day);
+  if (!klass) return null;
+  const dp = await dailyProblemFor(institutionId, klass, day, true);
+  const response = dp ? await DailyProblemResponse.findOne({ studentId, dailyProblemId: dp._id }).lean() : null;
+  return studentView(klass, day, dp, response);
 }

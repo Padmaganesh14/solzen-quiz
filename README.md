@@ -133,20 +133,22 @@ XP measures **effort and consistency, not ability**. It lives in its own collect
 - **Badges:** 15 code-defined badges, covering first quiz, first perfect score, 3/7/30-day streaks, 10/50 quizzes, 5 quizzes in one topic, level 5/10, a solved Problem of the Day, Problem of the Day 7 days in a row, comeback after 7+ days away, first mission and a 3-week habit. The badges page shows progress toward the locked ones.
 - **Missions:** 3 per student per ISO week, chosen deterministically (seeded by student id + week) from 8 templates. One template targets a weak topic taken from the existing topic strengths. Repeat attempts that earn no XP don't count, so missions can't be farmed. A completed mission awards XP once.
 - **Problem of the Day:**
+  - Each student sees **one** problem a day. A student in several classes gets them in rotation: class index = days since epoch mod number of classes (classes ordered by id). Only that day's class problem can be answered.
   - Picked lazily on the first request each day per class. The unique `{classId, day}` index makes concurrent first requests converge.
   - The pick is deterministic: a hash of class + day selects from the institution's published, non-archived questions for the class's subjects, excluding questions the class saw in the last 30 days.
   - The question is snapshotted, so its answer key can't change later.
   - Students get one attempt, graded on the server. The answer and explanation are revealed only after they answer.
   - Teachers of the class can choose the question for today or a future day, until a student has answered. Overrides are audit-logged.
 - **Teacher engagement view:** active days in the last 7 and 30 days, current/best streak, weekly habit, XP this week and level. It is labelled "engagement", never "performance", and shows no usernames or emails.
+- **Notifications:** new badges and level-ups appear in the bell menu with an icon and link to *Achievements*.
 - **Institution switch:** *Settings → Gamification* turns gamification off (nothing is awarded, and the student and teacher UI hides it) and sets the time zone. Attempts graded while it was off are never back-filled. Changes are audit-logged.
 
 | Endpoint | Role | Purpose |
 |---|---|---|
-| `GET /api/student/gamification` | student | level, streak, personal bests, today's Problem(s) of the Day, missions, latest badges |
+| `GET /api/student/gamification` | student | level, streak, personal bests, today's Problem of the Day, missions, latest badges |
 | `GET /api/student/badges` | student | earned and locked badges with progress |
 | `GET /api/student/xp-history?page=` | student | paginated XP ledger |
-| `GET`/`POST /api/student/daily-problem` | student | today's problem per class / answer it once |
+| `GET`/`POST /api/student/daily-problem` | student | today's problem (one per student) / answer it once |
 | `POST /api/student/attempts/:id/submit` | student | response now includes `rewards` (`xpGained`, `levelUp?`, `newBadges`, `missionsCompleted`, `streak`) |
 | `GET`/`PUT /api/teacher/classes/:classId/daily-problem?date=` | teacher | view the pick and candidates / choose the question |
 | `GET /api/teacher/classes/:classId/engagement` | teacher | class engagement |
@@ -155,6 +157,7 @@ XP measures **effort and consistency, not ability**. It lives in its own collect
 **Try it** (`npm run dev:memory -w server`, then `npm run dev:client`). The seed replays the demo history through the award hooks.
 - **Student** `arjun.mehta`: the dashboard shows Level 4 (120 / 280 XP), a 6-day streak at risk, and today's unanswered Problem of the Day. Answer it to see the toasts and keep the streak. *Achievements* shows badges, missions and XP history. Submit a quiz under *My quizzes* to see XP, badge and level-up toasts.
 - **Teacher** `priya.sharma`: *Engagement*, then class *Grade 9 – A*. See today's pick, choose another question (or pick a future date), and view the engagement table.
+- **Tenant isolation:** Riverside has its own seeded XP, streaks and badges. Sign in as `rs.liam.carter` / `DemoStud2026` (or teacher `rs.daniel.okafor` / `DemoTeach2026`) and none of Greenfield's data appears.
 - **Institution** `greenfield.admin`: *Settings → Gamification (SOLZEN XP)*. Turn it off and the student's dashboard card and *Achievements* item disappear.
 
 ## Roadmap

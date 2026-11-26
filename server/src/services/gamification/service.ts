@@ -10,7 +10,7 @@ import { User } from '../../models/User';
 import { notify } from '../notify';
 import { studentProgress } from '../progress';
 import { BADGES, BADGE_BY_KEY, badgeProgress, satisfiedBadges, type BadgeFacts } from './badges';
-import { studentDailyProblems } from './dailyProblem';
+import { studentDailyProblem } from './dailyProblem';
 import { levelFor, levelProgress } from './levels';
 import { chooseMissions, missionText, TEMPLATE_BY_KEY, type MissionEvent } from './missions';
 import { applyActiveDay, applyConsecutive, emptyStreak, streakView, type StreakState } from './streak';
@@ -322,7 +322,7 @@ async function processSource(src: Source): Promise<Rewards | null> {
 
   const r = rewards as Rewards | null;
   if (r) {
-    const n = { institutionId: src.institutionId, link: '/student/badges' };
+    const n = { institutionId: src.institutionId, link: '/student/achievements' };
     for (const b of r.newBadges) await notify([src.studentId], { ...n, type: 'badge_earned', title: `Badge earned: ${b.name}`, body: b.description });
     if (r.levelUp) await notify([src.studentId], { ...n, type: 'level_up', title: `You reached level ${r.levelUp.to}`, body: 'Keep practising to reach the next level.' });
   }
@@ -436,14 +436,14 @@ export async function summaryFor(institutionId: Id, studentId: Id): Promise<Gami
     dailyCap: X.dailyCap,
   };
   if (!cfg.enabled) {
-    return { ...base, level: levelProgress(0), streak: streakView(emptyStreak(), today), personalBests: { bestScorePct: null, fastestPerfectSeconds: null, mostXpInADay: 0 }, xpToday: 0, dailyProblems: [], missions: [], latestBadges: [], badgeCounts: { earned: 0, total: BADGES.length } };
+    return { ...base, level: levelProgress(0), streak: streakView(emptyStreak(), today), personalBests: { bestScorePct: null, fastestPerfectSeconds: null, mostXpInADay: 0 }, xpToday: 0, dailyProblem: null, missions: [], latestBadges: [], badgeCounts: { earned: 0, total: BADGES.length } };
   }
   await catchUp(institutionId, studentId);
   await ensureMissions(institutionId, studentId, weekStart(today));
-  const [stats, xpToday, dailyProblems, missions] = await Promise.all([
+  const [stats, xpToday, dailyProblem, missions] = await Promise.all([
     StudentStats.findOne({ studentId, institutionId }).lean(),
     XpEvent.aggregate<{ total: number }>([{ $match: { studentId, day: today, reason: { $in: CAPPED_REASONS } } }, { $group: { _id: null, total: { $sum: '$amount' } } }]),
-    studentDailyProblems(institutionId, studentId, today),
+    studentDailyProblem(institutionId, studentId, today),
     StudentMission.find({ studentId, weekStart: weekStart(today) }).sort({ slot: 1 }).lean(),
   ]);
   const badges = await badgeViews(studentId, stats);
@@ -458,7 +458,7 @@ export async function summaryFor(institutionId: Id, studentId: Id): Promise<Gami
       mostXpInADay: stats?.personalBests?.mostXpInADay ?? 0,
     },
     xpToday: xpToday[0]?.total ?? 0,
-    dailyProblems,
+    dailyProblem,
     missions: missions.map(missionView),
     latestBadges: earned.slice(0, 4),
     badgeCounts: { earned: earned.length, total: BADGES.length },

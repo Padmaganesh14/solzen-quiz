@@ -133,6 +133,7 @@ export function QuizAttempt({ attemptId }: { attemptId: string }) {
   const goToResult = useCallback(() => {
     finished.current = true;
     qc.invalidateQueries({ queryKey: ['student'] });
+    qc.invalidateQueries({ queryKey: ['notifications'] }); // badge / level-up notifications
     navigate(`/student/results/${attemptId}`, { replace: true });
   }, [attemptId, navigate, qc]);
 

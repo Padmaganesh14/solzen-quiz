@@ -77,6 +77,8 @@ export async function seedHistory(
   studentIds: Types.ObjectId[],
   subjects: Record<Subject, Types.ObjectId>,
   teachers: Record<Subject, Types.ObjectId>,
+  /** Shifts the deterministic score patterns so each institution's demo data differs. */
+  variant = 0,
 ) {
   const ids = ['A', 'B', 'C', 'D'];
   const day = 86400_000;
@@ -106,8 +108,8 @@ export async function seedHistory(
     });
     for (const [si, studentId] of studentIds.entries()) {
       // Deterministic, varied scores; the first student improves steadily over time.
-      const correct = si === 0 ? Math.min(4, 2 + Math.floor(qi / 2)) : (si * 3 + qi * 2) % 5;
-      if (si === studentIds.length - 1 && qi % 2 === 1) continue; // occasionally missed
+      const correct = si === 0 ? Math.min(4, 2 + Math.floor(qi / 2) - variant) : (si * 3 + qi * 2 + variant) % 5;
+      if (si === studentIds.length - 1 && (qi + variant) % 2 === 1) continue; // occasionally missed
       const answers = new Map(questions.map((q, j) => [q.qid, j < correct ? q.correctOptionId : q.options.find((o) => o.id !== q.correctOptionId)!.id]));
       const r = gradeAttempt(questions, answers, 0);
       const submittedAt = new Date(Math.min(now - 3600_000, now - h.daysAgo * day + ((si * 37) % 9) * 3600_000));

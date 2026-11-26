@@ -161,7 +161,8 @@ export const gamificationSummarySchema = z.object({
   }),
   xpToday: z.number(),
   dailyCap: z.number(),
-  dailyProblems: z.array(dailyProblemViewSchema),
+  /** One per student per day; rotates across the student's classes. Null when not in a class. */
+  dailyProblem: dailyProblemViewSchema.nullable(),
   missions: z.array(missionViewSchema),
   latestBadges: z.array(badgeViewSchema),
   badgeCounts: z.object({ earned: z.number(), total: z.number() }),

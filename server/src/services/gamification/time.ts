@@ -48,3 +48,8 @@ export function weekStart(day: string): string {
 export function isValidDay(day: string): boolean {
   return /^\d{4}-\d{2}-\d{2}$/.test(day) && fromUtc(toUtc(day)) === day;
 }
+
+/** Days since 1970-01-01 for a day key; used for deterministic day-based rotation. */
+export function dayIndex(day: string): number {
+  return Math.round(toUtc(day) / 86_400_000);
+}

@@ -21,7 +21,7 @@ const summary: GamificationSummary = {
   personalBests: { bestScorePct: 100, fastestPerfectSeconds: 95, mostXpInADay: 300 },
   xpToday: 0,
   dailyCap: 500,
-  dailyProblems: [],
+  dailyProblem: null,
   missions: [],
   latestBadges: [],
   badgeCounts: { earned: 3, total: 15 },

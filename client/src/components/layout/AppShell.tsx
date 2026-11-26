@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import clsx from 'clsx';
-import { Bell, ChevronDown, KeyRound, LogOut, Menu, X } from 'lucide-react';
+import { Award, Bell, ChevronDown, KeyRound, LogOut, Menu, Rocket, X, type LucideIcon } from 'lucide-react';
 import { Brand, BrandMark } from './Brand';
 import { navFor, ROLE_LABEL } from './nav';
 import { useAuth } from '@/lib/auth';
@@ -83,12 +83,19 @@ function SidebarBody({ onNavigate, compact }: { onNavigate?: () => void; compact
 
 interface NotificationItem {
   id: string;
+  type?: string;
   title: string;
   body?: string;
   link?: string;
   readAt?: string | null;
   createdAt: string;
 }
+
+/** Icons for notification types that deserve one (gamification celebrations). */
+const NOTIFICATION_ICONS: Record<string, { icon: LucideIcon; className: string }> = {
+  badge_earned: { icon: Award, className: 'bg-gold-50 text-gold-600' },
+  level_up: { icon: Rocket, className: 'bg-forest-50 text-forest' },
+};
 
 function Notifications() {
   const [open, setOpen] = useState(false);
@@ -99,6 +106,10 @@ function Notifications() {
     queryKey: ['notifications'],
     queryFn: () => api.get<{ items: NotificationItem[]; unread: number }>('/notifications'),
     refetchInterval: 60_000,
+  });
+  const markRead = useMutation({
+    mutationFn: (id: string) => api.post(`/notifications/${id}/read`),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['notifications'] }),
   });
   const markAll = useMutation({
     mutationFn: () => api.post('/notifications/read-all'),
@@ -138,13 +149,24 @@ function Notifications() {
                   <button
                     onClick={() => {
                       setOpen(false);
+                      if (!n.readAt) markRead.mutate(n.id);
                       if (n.link) navigate(n.link);
                     }}
-                    className={clsx('block w-full border-b border-line/60 px-4 py-3 text-left hover:bg-forest-50/60', !n.readAt && 'bg-gold-50/40')}
+                    className={clsx('flex w-full gap-3 border-b border-line/60 px-4 py-3 text-left hover:bg-forest-50/60', !n.readAt && 'bg-gold-50/40')}
                   >
-                    <p className="text-[13.5px] font-medium">{n.title}</p>
-                    {n.body && <p className="mt-0.5 line-clamp-2 text-[12.5px] text-ink-muted">{n.body}</p>}
-                    <p className="mt-1 text-[11.5px] text-ink-muted">{formatRelative(n.createdAt)}</p>
+                    {n.type && NOTIFICATION_ICONS[n.type] && (() => {
+                      const { icon: Icon, className } = NOTIFICATION_ICONS[n.type];
+                      return (
+                        <span className={clsx('mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-full', className)}>
+                          <Icon className="h-4 w-4" aria-hidden />
+                        </span>
+                      );
+                    })()}
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-[13.5px] font-medium">{n.title}</span>
+                      {n.body && <span className="mt-0.5 line-clamp-2 block text-[12.5px] text-ink-muted">{n.body}</span>}
+                      <span className="mt-1 block text-[11.5px] text-ink-muted">{formatRelative(n.createdAt)}</span>
+                    </span>
                   </button>
                 </li>
               ))

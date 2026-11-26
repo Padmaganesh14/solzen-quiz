@@ -17,7 +17,7 @@ notificationsRouter.get(
     ]);
     ok(res, {
       unread,
-      items: items.map((n) => ({ id: n._id.toString(), title: n.title, body: n.body, link: n.link, readAt: n.readAt, createdAt: n.createdAt })),
+      items: items.map((n) => ({ id: n._id.toString(), type: n.type, title: n.title, body: n.body, link: n.link, readAt: n.readAt, createdAt: n.createdAt })),
     });
   }),
 );

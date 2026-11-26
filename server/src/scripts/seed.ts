@@ -12,6 +12,9 @@ export const DEMO_ACCOUNTS = {
   institution: { username: 'greenfield.admin', password: 'DemoInst2026' },
   teacher: { username: 'priya.sharma', password: 'DemoTeach2026' },
   student: { username: 'arjun.mehta', password: 'DemoStud2026' },
+  // Second institution, for checking tenant isolation (same demo passwords).
+  'riverside teacher': { username: 'rs.daniel.okafor', password: 'DemoTeach2026' },
+  'riverside student': { username: 'rs.liam.carter', password: 'DemoStud2026' },
 } as const;
 
 export async function seedDemo() {
@@ -87,12 +90,12 @@ export async function seedDemo() {
     await Enrollment.create(
       students.map((s, i) => ({ institutionId: iid, classId: i < Math.ceil(students.length / 2) ? c9._id : c10._id, studentId: s._id })),
     );
-    if (isMain) {
-      const grade9 = students.slice(0, Math.ceil(students.length / 2));
-      await seedQuizActivity(iid, t1._id, maths._id, c9._id, grade9.map((s) => s._id));
-      await seedHistory(iid, c9._id, grade9.map((s) => s._id), { maths: maths._id, science: science._id, english: english._id }, { maths: t1._id, science: t1._id, english: t2._id });
-      await seedGamification(iid, c9._id, grade9.map((s) => s._id));
-    }
+    // Both institutions get their own activity and gamification data (different patterns), so
+    // signing in as a Riverside student shows tenant isolation: none of Greenfield's XP or badges.
+    const grade9 = students.slice(0, Math.ceil(students.length / 2)).map((s) => s._id);
+    await seedQuizActivity(iid, t1._id, maths._id, c9._id, grade9, isMain ? 0 : 1);
+    await seedHistory(iid, c9._id, grade9, { maths: maths._id, science: science._id, english: english._id }, { maths: t1._id, science: t1._id, english: t2._id }, isMain ? 0 : 1);
+    await seedGamification(iid, c9._id, grade9, isMain ? 6 : 3);
   }
   return true;
 }
@@ -108,7 +111,7 @@ const DEMO_QUESTIONS = [
   { topic: 'Percentages', q: 'What is 15% of 240?', opts: ['24', '30', '36', '40'], c: 2, e: '10% of 240 is 24 and 5% is 12, so 15% is 24 + 12 = 36.' },
 ];
 
-async function seedQuizActivity(institutionId: Types.ObjectId, teacherId: Types.ObjectId, subjectId: Types.ObjectId, classId: Types.ObjectId, studentIds: Types.ObjectId[]) {
+async function seedQuizActivity(institutionId: Types.ObjectId, teacherId: Types.ObjectId, subjectId: Types.ObjectId, classId: Types.ObjectId, studentIds: Types.ObjectId[], variant = 0) {
   const ids = ['A', 'B', 'C', 'D'];
   const questions = DEMO_QUESTIONS.map((d, i) => {
     const options = d.opts.map((text, j) => ({ id: ids[j], text }));
@@ -128,7 +131,7 @@ async function seedQuizActivity(institutionId: Types.ObjectId, teacherId: Types.
   // Deterministic answer patterns: index = which questions each student got right.
   const patterns = [[0, 1, 2, 3, 5], [0, 1, 2, 3, 4, 5], [0, 3], [0, 1, 5]];
   for (const [i, studentId] of studentIds.entries()) {
-    const right = new Set(patterns[i % patterns.length]);
+    const right = new Set(patterns[(i + variant) % patterns.length]);
     if (i === studentIds.length - 1 && studentIds.length > 3) continue; // one student missed it
     const answers = new Map(questions.map((q, j) => [q.qid, right.has(j) ? q.correctOptionId : q.options.find((o) => o.id !== q.correctOptionId)!.id]));
     const r = gradeAttempt(questions, answers, 0);
