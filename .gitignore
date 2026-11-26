@@ -1,0 +1,13 @@
+node_modules/
+dist/
+.env
+.env.*
+!.env.example
+server/uploads/
+coverage/
+*.log
+server/uploads-test/
+uploads-test/
+*.tsbuildinfo
+.vercel/
+uploads/

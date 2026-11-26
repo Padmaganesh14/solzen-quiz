@@ -1,0 +1,169 @@
+import { Schema, model, type InferSchemaType, type Types } from 'mongoose';
+import { DIFFICULTIES, OPTION_IDS } from '@portal/shared';
+
+const optionSchema = new Schema({ id: { type: String, enum: OPTION_IDS, required: true }, text: { type: String, required: true } }, { _id: false });
+
+/** A question as it appears inside a quiz. `qid` is stable across edits so answers can reference it. */
+export const quizQuestionSchema = new Schema(
+  {
+    qid: { type: String, required: true },
+    sourceQuestionId: { type: Schema.Types.ObjectId, ref: 'Question' },
+    questionHash: { type: String, required: true },
+    question: { type: String, required: true },
+    options: { type: [optionSchema], required: true },
+    correctOptionId: { type: String, enum: OPTION_IDS, required: true },
+    explanation: { type: String, required: true },
+    topic: { type: String, required: true },
+    difficulty: { type: String, enum: DIFFICULTIES, required: true },
+    marks: { type: Number, required: true },
+  },
+  { _id: false },
+);
+
+const settingsFields = {
+  language: { type: String, default: 'English' },
+  difficulty: { type: String, enum: DIFFICULTIES, default: 'Medium' },
+  marksPerQuestion: { type: Number, default: 1 },
+  negativeMarking: { type: Number, default: 0 },
+  durationMinutes: { type: Number, default: null },
+  maxAttempts: { type: Number, default: 1 },
+  immediateFeedback: { type: Boolean, default: false },
+  showCorrectAnswers: { type: Boolean, default: true },
+  displayMode: { type: String, enum: ['one', 'list'], default: 'one' },
+};
+
+/** Editable working copy owned by a teacher. Students never read this directly. */
+const quizSchema = new Schema(
+  {
+    institutionId: { type: Schema.Types.ObjectId, ref: 'Institution', required: true },
+    teacherId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    title: { type: String, required: true, trim: true },
+    subjectId: { type: Schema.Types.ObjectId, ref: 'Subject' },
+    subjectName: { type: String, required: true },
+    ...settingsFields,
+    questions: { type: [quizQuestionSchema], default: [] },
+    status: { type: String, enum: ['draft', 'published', 'archived'], default: 'draft' },
+    /** True when the draft differs from the latest published version. */
+    hasUnpublishedChanges: { type: Boolean, default: true },
+    latestVersionId: { type: Schema.Types.ObjectId, ref: 'QuizVersion', default: null },
+    latestVersion: { type: Number, default: 0 },
+    source: {
+      method: { type: String, enum: ['pdf', 'topic', 'topics', 'manual'] },
+      summary: String,
+      materialId: { type: Schema.Types.ObjectId, ref: 'LearningMaterial' },
+    },
+    generationJobId: { type: Schema.Types.ObjectId, ref: 'GenerationJob' },
+  },
+  { timestamps: true },
+);
+quizSchema.index({ institutionId: 1, teacherId: 1, updatedAt: -1 });
+quizSchema.index({ institutionId: 1, status: 1 });
+export type QuizDoc = InferSchemaType<typeof quizSchema> & { _id: Types.ObjectId };
+export const Quiz = model('Quiz', quizSchema);
+
+/**
+ * Immutable snapshot created on publish. Assignments and attempts point here, so later
+ * edits to the draft can never change the questions or answer key of a completed attempt.
+ */
+const quizVersionSchema = new Schema(
+  {
+    institutionId: { type: Schema.Types.ObjectId, ref: 'Institution', required: true },
+    quizId: { type: Schema.Types.ObjectId, ref: 'Quiz', required: true },
+    teacherId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    version: { type: Number, required: true },
+    title: { type: String, required: true },
+    subjectId: { type: Schema.Types.ObjectId, ref: 'Subject' },
+    subjectName: { type: String, required: true },
+    ...settingsFields,
+    questions: { type: [quizQuestionSchema], required: true },
+    totalMarks: { type: Number, required: true },
+  },
+  { timestamps: { createdAt: true, updatedAt: false } },
+);
+quizVersionSchema.index({ quizId: 1, version: 1 }, { unique: true });
+export type QuizVersionDoc = InferSchemaType<typeof quizVersionSchema> & { _id: Types.ObjectId };
+export const QuizVersion = model('QuizVersion', quizVersionSchema);
+
+const quizAssignmentSchema = new Schema(
+  {
+    institutionId: { type: Schema.Types.ObjectId, ref: 'Institution', required: true },
+    quizId: { type: Schema.Types.ObjectId, ref: 'Quiz', required: true },
+    quizVersionId: { type: Schema.Types.ObjectId, ref: 'QuizVersion', required: true },
+    teacherId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    classId: { type: Schema.Types.ObjectId, ref: 'Class', required: true },
+    /** Resolved recipients at assignment time (whole class or a selection). */
+    studentIds: [{ type: Schema.Types.ObjectId, ref: 'User' }],
+    wholeClass: { type: Boolean, default: true },
+    title: { type: String, required: true },
+    subjectName: String,
+    startAt: { type: Date, required: true },
+    dueAt: { type: Date, required: true },
+    closedAt: { type: Date, default: null },
+  },
+  { timestamps: true },
+);
+quizAssignmentSchema.index({ institutionId: 1, studentIds: 1, dueAt: 1 });
+quizAssignmentSchema.index({ institutionId: 1, teacherId: 1, createdAt: -1 });
+quizAssignmentSchema.index({ quizId: 1 });
+export type QuizAssignmentDoc = InferSchemaType<typeof quizAssignmentSchema> & { _id: Types.ObjectId };
+export const QuizAssignment = model('QuizAssignment', quizAssignmentSchema);
+
+const topicStatSchema = new Schema({ topic: String, correct: Number, total: Number }, { _id: false });
+
+const quizAttemptSchema = new Schema(
+  {
+    institutionId: { type: Schema.Types.ObjectId, ref: 'Institution', required: true },
+    assignmentId: { type: Schema.Types.ObjectId, ref: 'QuizAssignment', required: true },
+    quizId: { type: Schema.Types.ObjectId, ref: 'Quiz', required: true },
+    quizVersionId: { type: Schema.Types.ObjectId, ref: 'QuizVersion', required: true },
+    studentId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    classId: { type: Schema.Types.ObjectId, ref: 'Class', required: true },
+    attemptNumber: { type: Number, required: true },
+    status: { type: String, enum: ['in_progress', 'submitted'], default: 'in_progress' },
+    startedAt: { type: Date, default: () => new Date() },
+    /** Hard deadline: min(start + duration, assignment due date). */
+    deadlineAt: { type: Date, required: true },
+    submittedAt: Date,
+    autoSubmitted: { type: Boolean, default: false },
+    score: { type: Number, default: 0 },
+    maxScore: { type: Number, required: true },
+    percentage: { type: Number, default: 0 },
+    correctCount: { type: Number, default: 0 },
+    incorrectCount: { type: Number, default: 0 },
+    unansweredCount: { type: Number, default: 0 },
+    topicStats: { type: [topicStatSchema], default: [] },
+    subjectName: String,
+  },
+  { timestamps: true },
+);
+quizAttemptSchema.index({ assignmentId: 1, studentId: 1, attemptNumber: 1 }, { unique: true });
+// At most one open attempt per student per assignment, enforced by the database.
+quizAttemptSchema.index(
+  { assignmentId: 1, studentId: 1 },
+  { unique: true, partialFilterExpression: { status: 'in_progress' }, name: 'one_open_attempt' },
+);
+quizAttemptSchema.index({ institutionId: 1, studentId: 1, submittedAt: -1 });
+quizAttemptSchema.index({ institutionId: 1, quizId: 1, status: 1 });
+export type QuizAttemptDoc = InferSchemaType<typeof quizAttemptSchema> & { _id: Types.ObjectId };
+export const QuizAttempt = model('QuizAttempt', quizAttemptSchema);
+
+const studentAnswerSchema = new Schema(
+  {
+    institutionId: { type: Schema.Types.ObjectId, ref: 'Institution', required: true },
+    attemptId: { type: Schema.Types.ObjectId, ref: 'QuizAttempt', required: true },
+    studentId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    quizId: { type: Schema.Types.ObjectId, ref: 'Quiz', required: true },
+    qid: { type: String, required: true },
+    topic: String,
+    selectedOptionId: { type: String, default: null },
+    /** Locked answers (immediate-feedback mode) cannot be changed. */
+    locked: { type: Boolean, default: false },
+    isCorrect: { type: Boolean, default: null },
+    marksAwarded: { type: Number, default: 0 },
+    answeredAt: Date,
+  },
+  { timestamps: true },
+);
+studentAnswerSchema.index({ attemptId: 1, qid: 1 }, { unique: true });
+studentAnswerSchema.index({ institutionId: 1, quizId: 1, qid: 1 });
+export const StudentAnswer = model('StudentAnswer', studentAnswerSchema);

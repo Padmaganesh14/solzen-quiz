@@ -1,0 +1,24 @@
+{
+  "name": "tuition-portal",
+  "private": true,
+  "version": "0.1.0",
+  "workspaces": [
+    "shared",
+    "server",
+    "client"
+  ],
+  "scripts": {
+    "dev:server": "npm run dev -w server",
+    "dev:client": "npm run dev -w client",
+    "build": "npm run build -w client && npm run build -w server",
+    "typecheck": "npm run typecheck -w shared && npm run typecheck -w server && npm run typecheck -w client",
+    "test": "npm test -w server",
+    "seed": "npm run seed -w server"
+  },
+  "engines": {
+    "node": ">=20.11"
+  },
+  "overrides": {
+    "esbuild": "^0.28.1"
+  }
+}

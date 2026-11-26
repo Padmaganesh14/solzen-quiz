@@ -1,0 +1,110 @@
+import type { Types } from 'mongoose';
+import type { GenerationRequest } from '@portal/shared';
+import { canonicalJson, sha256 } from '../../lib/crypto';
+
+/** Bump when the prompt or output post-processing changes in a way that affects questions. */
+export const PROMPT_VERSION = 'mcq-v1';
+
+/** Upper bound on source characters sent to the model (~6k tokens). */
+export const SOURCE_CHAR_BUDGET = 24_000;
+
+export const normText = (s: string) => s.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
+
+/** Question identity: normalized stem + the set of normalized option texts (order-insensitive). */
+export function questionHash(q: { question: string; options: Array<{ text: string }> }) {
+  const opts = q.options.map((o) => normText(o.text)).sort();
+  return sha256(`${normText(q.question)}␟${opts.join('␞')}`);
+}
+
+export interface TopicPlan {
+  name: string;
+  count: number;
+}
+
+/** Splits `total` across topics. Even: topics sorted so the plan is order-independent. Weighted: request order and weights preserved. */
+export function planTopics(source: GenerationRequest['source'], total: number): TopicPlan[] {
+  if (source.method === 'topic') return [{ name: source.topic.trim(), count: total }];
+  if (source.method === 'pdf') return [];
+  const seen = new Set<string>();
+  const topics = source.topics.filter((t) => {
+    const k = normText(t.name);
+    if (seen.has(k)) return false;
+    seen.add(k);
+    return true;
+  });
+  if (source.distribution === 'even') {
+    const sorted = [...topics].sort((a, b) => normText(a.name).localeCompare(normText(b.name)));
+    const base = Math.floor(total / sorted.length);
+    const extra = total % sorted.length;
+    return sorted.map((t, i) => ({ name: t.name.trim(), count: base + (i < extra ? 1 : 0) })).filter((t) => t.count > 0);
+  }
+  // Weighted: largest-remainder apportionment, deterministic for a given request.
+  const weightSum = topics.reduce((s, t) => s + t.weight, 0);
+  const raw = topics.map((t) => (t.weight / weightSum) * total);
+  const counts = raw.map(Math.floor);
+  let left = total - counts.reduce((s, c) => s + c, 0);
+  const order = raw.map((r, i) => ({ i, frac: r - Math.floor(r) })).sort((a, b) => b.frac - a.frac || a.i - b.i);
+  for (const { i } of order) {
+    if (left-- <= 0) break;
+    counts[i]++;
+  }
+  return topics.map((t, i) => ({ name: t.name.trim(), count: counts[i] })).filter((t) => t.count > 0);
+}
+
+/**
+ * Picks source text within the budget. Large selections are sampled in evenly spaced
+ * windows across the document rather than truncated, so later chapters are represented.
+ */
+export function selectSourceText(pages: Array<{ n: number; text: string }>, selected?: number[]) {
+  const chosen = selected?.length ? pages.filter((p) => selected.includes(p.n)) : pages;
+  const joined = chosen.map((p) => p.text.replace(/\s+/g, ' ').trim()).filter(Boolean).join('\n\n');
+  if (joined.length <= SOURCE_CHAR_BUDGET) return { text: joined, truncated: false, pages: chosen.map((p) => p.n) };
+  const windows = 8;
+  const size = Math.floor(SOURCE_CHAR_BUDGET / windows);
+  const step = (joined.length - size) / (windows - 1);
+  const parts = Array.from({ length: windows }, (_, i) => joined.slice(Math.round(i * step), Math.round(i * step) + size));
+  return { text: parts.join('\n[…]\n'), truncated: true, pages: chosen.map((p) => p.n) };
+}
+
+export interface PreparedRequest {
+  scope: 'global' | 'institution';
+  institutionId: Types.ObjectId | null;
+  cacheKey: string;
+  topics: TopicPlan[];
+  sourceText?: string;
+  sourceHash?: string;
+  summary: string;
+  truncated: boolean;
+}
+
+export function buildCacheKey(input: {
+  request: GenerationRequest;
+  topics: TopicPlan[];
+  sourceHash?: string;
+  model: string;
+  temperature: number | null;
+  cacheVersion: number;
+}) {
+  const r = input.request;
+  // Every input that changes the generated questions is part of the key. Marks per question
+  // are applied when the quiz is built, so they do not change the question set.
+  return sha256(
+    canonicalJson({
+      cacheVersion: input.cacheVersion,
+      promptVersion: PROMPT_VERSION,
+      model: input.model,
+      temperature: input.temperature,
+      subject: normText(r.subject),
+      language: normText(r.language),
+      difficulty: r.difficulty,
+      questionType: r.questionType,
+      optionCount: r.optionCount,
+      questionCount: r.questionCount,
+      instructions: r.instructions ? normText(r.instructions) : null,
+      method: r.source.method,
+      distribution: r.source.method === 'topics' ? r.source.distribution : null,
+      topics: input.topics.map((t) => ({ name: normText(t.name), count: t.count })),
+      sourceHash: input.sourceHash ?? null,
+    }),
+  );
+}

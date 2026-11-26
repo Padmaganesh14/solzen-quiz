@@ -1,0 +1,143 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  html {
+    -webkit-tap-highlight-color: transparent;
+  }
+  body {
+    @apply font-sans text-[15px] leading-relaxed;
+  }
+  h1,
+  h2,
+  h3 {
+    @apply text-ink;
+  }
+  :focus-visible {
+    @apply outline-none ring-2 ring-gold ring-offset-2 ring-offset-ivory;
+  }
+  ::selection {
+    @apply bg-gold-100 text-forest;
+  }
+}
+
+@layer components {
+  .surface {
+    @apply rounded-xl border border-line bg-white;
+  }
+  .label {
+    @apply mb-1.5 block text-[13px] font-medium text-ink-soft;
+  }
+  .input {
+    @apply block w-full rounded-lg border border-line bg-white px-3 py-2.5 text-[15px] text-ink placeholder:text-ink-muted/70
+      transition-colors focus:border-forest-500 focus:outline-none focus:ring-2 focus:ring-forest-500/15
+      disabled:cursor-not-allowed disabled:bg-ivory disabled:text-ink-muted;
+  }
+  .input[aria-invalid='true'] {
+    @apply border-danger focus:border-danger focus:ring-danger/15;
+  }
+  .eyebrow {
+    @apply text-[11px] font-semibold uppercase tracking-[0.14em] text-ink-muted;
+  }
+  .table-head {
+    @apply border-b border-line bg-ivory/60 px-4 py-2.5 text-left text-[12px] font-semibold uppercase tracking-wide text-ink-muted;
+  }
+  .table-cell {
+    @apply border-b border-line/70 px-4 py-3 align-middle text-[14px];
+  }
+}
+
+/*
+ * App sidebar (all roles). Colours are literal values rather than Tailwind theme tokens on
+ * purpose: if the theme is ever out of date (for example a dev server started before a
+ * tailwind.config change), the sidebar must never fall back to a transparent background
+ * with light text on the cream page.
+ */
+@layer components {
+  .app-sidebar {
+    background-color: #103f35;
+    color: #f7f6f1;
+  }
+  .app-sidebar-muted {
+    color: rgb(247 246 241 / 0.64);
+  }
+  .app-sidebar-divider {
+    border-color: rgb(247 246 241 / 0.12);
+  }
+  .app-sidebar-link {
+    position: relative;
+    display: flex;
+    align-items: center;
+    border-radius: 0.5rem;
+    font-size: 14px;
+    font-weight: 500;
+    color: rgb(247 246 241 / 0.84);
+    transition:
+      background-color 150ms ease,
+      color 150ms ease;
+  }
+  .app-sidebar-link:hover {
+    background-color: #1b4b40;
+    color: #ffffff;
+  }
+  .app-sidebar-link[aria-current='page'] {
+    background-color: #28594d;
+    color: #ffffff;
+  }
+  .app-sidebar-link:focus-visible {
+    outline: none;
+    box-shadow:
+      0 0 0 2px #103f35,
+      0 0 0 4px #d5ae62;
+  }
+  .app-sidebar-icon {
+    color: rgb(255 255 255 / 0.8);
+    transition: color 150ms ease;
+  }
+  .app-sidebar-link:hover .app-sidebar-icon {
+    color: #ffffff;
+  }
+  .app-sidebar-link[aria-current='page'] .app-sidebar-icon {
+    color: #d5ae62;
+  }
+  /* Gold bar on the leading edge of the active item. */
+  .app-sidebar-indicator {
+    position: absolute;
+    left: 0;
+    top: 50%;
+    height: 1.25rem;
+    width: 3px;
+    transform: translateY(-50%);
+    border-radius: 0 9999px 9999px 0;
+    background-color: #d5ae62;
+    opacity: 0;
+    transition: opacity 150ms ease;
+  }
+  .app-sidebar-link[aria-current='page'] .app-sidebar-indicator {
+    opacity: 1;
+  }
+  .app-sidebar-avatar {
+    background-color: rgb(213 174 98 / 0.16);
+    color: #d5ae62;
+    box-shadow: inset 0 0 0 1px rgb(213 174 98 / 0.35);
+  }
+}
+
+/* Subtle geometric texture used on the brand panel. */
+.pattern-grid {
+  background-image: linear-gradient(rgba(197, 161, 91, 0.09) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(197, 161, 91, 0.09) 1px, transparent 1px);
+  background-size: 44px 44px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}
