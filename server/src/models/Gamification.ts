@@ -81,7 +81,7 @@ const gamificationActivitySchema = new Schema(
   {
     institutionId: { type: Schema.Types.ObjectId, ref: 'Institution', required: true },
     studentId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
-    sourceType: { type: String, enum: ['attempt', 'daily_problem'], required: true },
+    sourceType: { type: String, enum: ['attempt', 'daily_problem', 'practice'], required: true },
     sourceId: { type: Schema.Types.ObjectId, required: true },
     day: { ...day, required: true },
     quizVersionId: { type: Schema.Types.ObjectId, ref: 'QuizVersion', default: null },
@@ -112,7 +112,8 @@ studentBadgeSchema.index({ studentId: 1, badgeKey: 1 }, { unique: true });
 studentBadgeSchema.index({ institutionId: 1, studentId: 1, earnedAt: -1 });
 export const StudentBadge = model('StudentBadge', studentBadgeSchema);
 
-const optionSchema = new Schema({ id: { type: String, enum: OPTION_IDS, required: true }, text: { type: String, required: true } }, { _id: false });
+// `misconceptionTag` labels what a wrong option represents. Teacher-facing only; never sent to students.
+const optionSchema = new Schema({ id: { type: String, enum: OPTION_IDS, required: true }, text: { type: String, required: true }, misconceptionTag: { type: String, maxlength: 80 } }, { _id: false });
 
 /**
  * One question per class per day. The question is snapshotted from an immutable QuizVersion so the

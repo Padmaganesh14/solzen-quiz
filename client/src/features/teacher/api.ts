@@ -15,7 +15,8 @@ export interface EditableQuestion {
   qid?: string;
   sourceQuestionId?: string;
   question: string;
-  options: Array<{ id: string; text: string }>;
+  /** `misconceptionTag`: teacher-only label for a wrong option. */
+  options: Array<{ id: string; text: string; misconceptionTag?: string }>;
   correctOptionId: string;
   explanation: string;
   topic: string;

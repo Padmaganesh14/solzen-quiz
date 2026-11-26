@@ -4,7 +4,9 @@ import { GAMIFICATION, type MissionTemplateKey } from '../../config/gamification
 /** An award-producing activity, as seen by mission rules. */
 export type MissionEvent =
   | { kind: 'attempt'; xpEligible: boolean; correctCount: number; percentage: number; perfect: boolean; topics: string[]; newDay: boolean; currentStreak: number }
-  | { kind: 'daily_problem'; correct: boolean; newDay: boolean; currentStreak: number };
+  | { kind: 'daily_problem'; correct: boolean; newDay: boolean; currentStreak: number }
+  /** Self-directed practice: counts for day-based missions (active days, streak) only. */
+  | { kind: 'practice'; newDay: boolean; currentStreak: number };
 
 export interface MissionTemplate {
   key: MissionTemplateKey;
@@ -63,7 +65,7 @@ export const MISSION_TEMPLATES: MissionTemplate[] = [
     key: 'correct_answers',
     title: (n) => `Get ${n} answers right`,
     description: (n) => `Answer ${n} questions correctly across quizzes and Problems of the Day.`,
-    apply: (p, e) => (e.kind === 'attempt' ? (counted(e) ? p + e.correctCount : p) : e.correct ? p + 1 : p),
+    apply: (p, e) => (e.kind === 'attempt' ? (counted(e) ? p + e.correctCount : p) : e.kind === 'daily_problem' && e.correct ? p + 1 : p),
   },
   {
     key: 'perfect_score',

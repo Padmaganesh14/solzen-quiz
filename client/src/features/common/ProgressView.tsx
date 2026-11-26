@@ -3,6 +3,8 @@ import { AccuracyList, ChartCard } from '@/components/charts';
 import { Badge, Card, EmptyState, StatCard } from '@/components/ui';
 import { formatDate, pct } from '@/lib/format';
 import { CheckCircle2, Clock, Target, TrendingUp } from 'lucide-react';
+import type { MasteryRow } from '@portal/shared';
+import { MasteryList } from './Mastery';
 
 export interface Progress {
   timeline: Array<{ attemptId: string; title: string; subject?: string; date: string; percentage: number; attemptNumber: number }>;
@@ -12,6 +14,8 @@ export interface Progress {
   improvement: Array<{ title: string; first: number; best: number; attempts: number }>;
   average: number | null;
   revisionTopics: string[];
+  /** Academic mastery per topic (graded quizzes only). */
+  mastery?: MasteryRow[];
 }
 
 /** Progress for one student. `resultLink` lets the student open their own results; staff views omit it. */
@@ -52,6 +56,12 @@ export function ProgressView({ progress, resultLink }: { progress: Progress; res
         </Card>
       </div>
 
+      {p.mastery && (
+        <Card title="Topic mastery" description="Recent answers count more. Graded quizzes only; practice and XP never change it.">
+          <MasteryList rows={p.mastery} empty="No graded quizzes yet." />
+        </Card>
+      )}
+
       <div className="grid gap-5 lg:grid-cols-2">
         <Card title="Suggested revision">
           {p.revisionTopics.length ? (
@@ -61,7 +71,7 @@ export function ProgressView({ progress, resultLink }: { progress: Progress; res
               ))}
             </div>
           ) : (
-            <p className="text-[14px] text-ink-muted">No weak topics identified yet. Topics with at least two answers and under 60% accuracy appear here.</p>
+            <p className="text-[14px] text-ink-muted">No weak topics identified yet. Topics with at least three graded answers and under 60% mastery appear here.</p>
           )}
         </Card>
         <Card title="Improvement across attempts">

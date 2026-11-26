@@ -80,7 +80,20 @@ export function QuestionEditor({ index, total, value: q, onChange, onRemove, onM
                   aria-label={`Option ${o.id}`}
                   onChange={(e) => set({ options: q.options.map((x, j) => (j === i ? { ...x, text: e.target.value } : x)) })}
                 />
-                {correct && <CheckCircle2 className="h-4 w-4 shrink-0 text-success" aria-label="Correct answer" />}
+                {correct ? (
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-success" aria-label="Correct answer" />
+                ) : (
+                  // Teacher-only label of the misconception this distractor represents; never shown to students.
+                  <input
+                    className="hidden w-[38%] min-w-0 rounded-md border border-line bg-ivory/60 px-2 py-1 text-[12.5px] text-ink-soft outline-none placeholder:text-ink-muted/70 focus:border-forest-500 sm:block"
+                    value={o.misconceptionTag ?? ''}
+                    readOnly={readOnly}
+                    maxLength={80}
+                    placeholder="Misconception (optional)"
+                    aria-label={`Misconception for option ${o.id}`}
+                    onChange={(e) => set({ options: q.options.map((x, j) => (j === i ? { ...x, misconceptionTag: e.target.value || undefined } : x)) })}
+                  />
+                )}
               </div>
             );
           })}

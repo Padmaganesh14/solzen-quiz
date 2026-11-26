@@ -21,8 +21,8 @@ export async function makeVersion(side: WorldSide, difficulties: Array<'Easy' | 
     question: `Synthetic question ${n}.${i + 1}: what is ${i} + ${n}?`,
     options: [
       { id: 'A', text: `${i + n}` },
-      { id: 'B', text: `${i + n + 1}` },
-      { id: 'C', text: `${i + n + 2}` },
+      { id: 'B', text: `${i + n + 1}`, misconceptionTag: 'off by one' },
+      { id: 'C', text: `${i + n + 2}`, misconceptionTag: 'counts twice' },
     ],
     correctOptionId: 'A',
     explanation: 'Adding the two numbers gives the first option exactly.',
@@ -37,14 +37,15 @@ export async function makeVersion(side: WorldSide, difficulties: Array<'Easy' | 
 }
 
 /**
- * Creates a submitted, server-graded attempt (as `finalize` would) without calling the award hook.
+ * Creates a submitted, server-graded attempt (as `finalize` would) without calling the award hooks.
+ * The assignment is closed at submission unless `open` (open assignments lock their questions out of practice).
  * `correct[i]` says whether question i was answered correctly (null = unanswered).
  */
-export async function gradedAttempt(side: WorldSide, studentId: Id, opts: { version?: Awaited<ReturnType<typeof makeVersion>>['version']; difficulties?: Array<'Easy' | 'Medium' | 'Hard'>; correct?: Array<boolean | null>; submittedAt?: Date; topic?: string } = {}) {
+export async function gradedAttempt(side: WorldSide, studentId: Id, opts: { version?: Awaited<ReturnType<typeof makeVersion>>['version']; difficulties?: Array<'Easy' | 'Medium' | 'Hard'>; correct?: Array<boolean | null>; submittedAt?: Date; topic?: string; open?: boolean } = {}) {
   const version = opts.version ?? (await makeVersion(side, opts.difficulties ?? ['Medium', 'Medium', 'Medium'], opts.topic)).version;
   const correct = opts.correct ?? version.questions.map(() => true);
   const submittedAt = opts.submittedAt ?? new Date();
-  const assignment = await QuizAssignment.create({ institutionId: side.inst._id, quizId: version.quizId, quizVersionId: version._id, teacherId: side.teacher._id, classId: side.klass._id, studentIds: [studentId], title: version.title, subjectName: 'Mathematics', startAt: new Date(submittedAt.getTime() - 86_400_000), dueAt: new Date(submittedAt.getTime() + 86_400_000) });
+  const assignment = await QuizAssignment.create({ institutionId: side.inst._id, quizId: version.quizId, quizVersionId: version._id, teacherId: side.teacher._id, classId: side.klass._id, studentIds: [studentId], title: version.title, subjectName: 'Mathematics', startAt: new Date(submittedAt.getTime() - 86_400_000), dueAt: new Date(submittedAt.getTime() + 86_400_000), closedAt: opts.open ? null : submittedAt });
   const answers = new Map(version.questions.map((q, i) => [q.qid, correct[i] === null ? null : correct[i] ? q.correctOptionId : 'B']));
   const r = gradeAttempt(version.questions, answers, 0);
   const attempt = await QuizAttempt.create({

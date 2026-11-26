@@ -3,7 +3,7 @@ import { Router } from 'express';
 import multer from 'multer';
 import mongoose, { Types } from 'mongoose';
 import { z } from 'zod';
-import { assignQuizSchema, dailyProblemDateQuerySchema, dailyProblemOverrideSchema, generationRequestSchema, objectIdSchema, questionSchema, quizSettingsSchema, type GenerationRequest } from '@portal/shared';
+import { assignQuizSchema, misconceptionQuerySchema, normalizeMisconceptionTag, dailyProblemDateQuerySchema, dailyProblemOverrideSchema, generationRequestSchema, objectIdSchema, questionSchema, quizSettingsSchema, type GenerationRequest } from '@portal/shared';
 import { badRequest, conflict, notFound } from '../../lib/errors';
 import { ah, ok } from '../../lib/http';
 import { guard, tenantOf } from '../../middleware/auth';
@@ -22,6 +22,8 @@ import { isPdf, MAX_PDF_BYTES } from '../../services/pdf';
 import { env } from '../../config/env';
 import { studentProgress } from '../../services/progress';
 import { storage } from '../../services/storage';
+import { groupMastery, misconceptions, recommendationFor, weakTopicsOf } from '../../services/learning';
+import { ConceptMastery } from '../../models';
 import { candidatePool, classEngagement, dailyProblemFor, institutionGamification, isValidDay, overrideDailyProblem, todayFor } from '../../services/gamification';
 import { assertTeachesClass, assertTeachesStudent, teacherClasses, teacherClassIds, teacherStudentIds } from './scope';
 
@@ -220,11 +222,12 @@ aiRouter.post(
   }),
 );
 
-const fullQuestion = (q: { _id?: Types.ObjectId; question: string; options: Array<{ id: string; text: string }>; correctOptionId: string; explanation: string; topic: string; difficulty: string; questionHash: string }) => ({
+const fullQuestion = (q: { _id?: Types.ObjectId; question: string; options: Array<{ id: string; text: string; misconceptionTag?: string | null }>; correctOptionId: string; explanation: string; topic: string; difficulty: string; questionHash: string }) => ({
   sourceQuestionId: q._id?.toString(),
   questionHash: q.questionHash,
   question: q.question,
-  options: q.options.map((o) => ({ id: o.id, text: o.text })),
+  // Teacher view: includes misconception tags (never sent to students).
+  options: q.options.map((o) => ({ id: o.id, text: o.text, ...(o.misconceptionTag ? { misconceptionTag: o.misconceptionTag } : {}) })),
   correctOptionId: q.correctOptionId,
   explanation: q.explanation,
   topic: q.topic,
@@ -294,7 +297,10 @@ function buildQuizQuestions(input: Array<z.infer<typeof editableQuestion>>, exis
       sourceQuestionId: q.sourceQuestionId ? new Types.ObjectId(q.sourceQuestionId) : undefined,
       questionHash: hash,
       question: q.question,
-      options: q.options,
+      options: q.options.map((o) => {
+        const tag = o.id === q.correctOptionId ? undefined : normalizeMisconceptionTag(o.misconceptionTag);
+        return { id: o.id, text: o.text, ...(tag ? { misconceptionTag: tag } : {}) };
+      }),
       correctOptionId: q.correctOptionId,
       explanation: q.explanation,
       topic: q.topic,
@@ -373,7 +379,7 @@ teacherRouter.get(
     const assignments = await QuizAssignment.find({ quizId: quiz._id }).populate('classId', 'name').sort({ createdAt: -1 }).lean();
     ok(res, {
       quiz: quizView(quiz.toObject(), {
-        questions: quiz.questions.map((q) => ({ qid: q.qid, sourceQuestionId: q.sourceQuestionId?.toString(), question: q.question, options: q.options.map((o) => ({ id: o.id, text: o.text })), correctOptionId: q.correctOptionId, explanation: q.explanation, topic: q.topic, difficulty: q.difficulty, marks: q.marks })),
+        questions: quiz.questions.map((q) => ({ qid: q.qid, sourceQuestionId: q.sourceQuestionId?.toString(), question: q.question, options: q.options.map((o) => ({ id: o.id, text: o.text, ...(o.misconceptionTag ? { misconceptionTag: o.misconceptionTag } : {}) })), correctOptionId: q.correctOptionId, explanation: q.explanation, topic: q.topic, difficulty: q.difficulty, marks: q.marks })),
         assignments: assignments.map((a) => ({ id: a._id.toString(), className: (a.classId as unknown as { name?: string })?.name, startAt: a.startAt, dueAt: a.dueAt, students: a.studentIds.length })),
       }),
     });
@@ -794,5 +800,68 @@ teacherRouter.get(
     const klass = await assertTeachesClass(ctx.institutionId, ctx.userId, idParam(req, 'classId'));
     const data = await classEngagement(ctx.institutionId, klass._id);
     ok(res, { className: klass.name, ...data, rows: data.enabled ? data.rows : [] });
+  }),
+);
+
+/* --------------------------- Mastery & misconceptions --------------------------- */
+
+/** Topic mastery for one of the teacher's classes: class averages plus each student's weak topics. */
+teacherRouter.get(
+  '/classes/:classId/mastery',
+  ah(async (req, res) => {
+    const ctx = tenantOf(req);
+    const klass = await assertTeachesClass(ctx.institutionId, ctx.userId, idParam(req, 'classId'));
+    const studentIds = (await Enrollment.find({ institutionId: ctx.institutionId, classId: klass._id }).distinct('studentId')) as Types.ObjectId[];
+    const [topics, students, rows] = await Promise.all([
+      groupMastery(ctx.institutionId, studentIds),
+      User.find({ _id: { $in: studentIds }, institutionId: ctx.institutionId, role: 'student' }).select('fullName').sort({ fullName: 1 }).lean(),
+      ConceptMastery.find({ institutionId: ctx.institutionId, studentId: { $in: studentIds } }).lean(),
+    ]);
+    const { masteryLevel } = await import('../../services/learning');
+    ok(res, {
+      className: klass.name,
+      topics,
+      students: students.map((s) => {
+        const mine = rows
+          .filter((r) => r.studentId.equals(s._id))
+          .map((r) => ({ subjectName: r.subjectName, topic: r.topic, mastery: Math.round(r.mastery * 1000) / 10, confidence: Math.round(r.confidence * 100) / 100, answered: r.answered, correct: r.correct, level: masteryLevel(r), lastPractisedAt: r.lastPractisedAt?.toISOString() ?? null }))
+          .sort((a, b) => a.mastery - b.mastery);
+        return { studentId: s._id.toString(), fullName: s.fullName, assessedTopics: mine.filter((m) => m.level !== 'not_started').length, weakTopics: weakTopicsOf(mine).map((m) => m.topic) };
+      }),
+    });
+  }),
+);
+
+/** Most frequently chosen misconceptions across the teacher's assignments, optionally for one class. */
+teacherRouter.get(
+  '/analytics/misconceptions',
+  validate(misconceptionQuerySchema, 'query'),
+  ah(async (req, res) => {
+    const ctx = tenantOf(req);
+    const { classId } = queryOf(req, misconceptionQuerySchema);
+    if (classId) await assertTeachesClass(ctx.institutionId, ctx.userId, new Types.ObjectId(classId));
+    const classIds = classId ? [new Types.ObjectId(classId)] : await teacherClassIds(ctx.institutionId, ctx.userId);
+    ok(res, { items: await misconceptions(ctx.institutionId, { teacherId: ctx.userId, classId: { $in: classIds } }) });
+  }),
+);
+
+/** "What to work on next" for a class, from aggregated numbers only (no student names). */
+teacherRouter.get(
+  '/classes/:classId/recommendations',
+  ah(async (req, res) => {
+    const ctx = tenantOf(req);
+    const klass = await assertTeachesClass(ctx.institutionId, ctx.userId, idParam(req, 'classId'));
+    const rec = await recommendationFor({
+      institutionId: ctx.institutionId,
+      scope: 'class',
+      targetId: klass._id,
+      userId: ctx.userId,
+      facts: async () => {
+        const studentIds = (await Enrollment.find({ institutionId: ctx.institutionId, classId: klass._id }).distinct('studentId')) as Types.ObjectId[];
+        const [topics, mis] = await Promise.all([groupMastery(ctx.institutionId, studentIds), misconceptions(ctx.institutionId, { classId: klass._id })]);
+        return { students: studentIds.length, topics, misconceptions: mis.map((m) => ({ topic: m.topic, tag: m.tag, count: m.count })) };
+      },
+    });
+    ok(res, rec);
   }),
 );

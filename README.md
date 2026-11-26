@@ -16,8 +16,8 @@ feature/
 |---|---|
 | **Admin** | Create, suspend and activate institutions and their administrators. Search all users, suspend them, issue reset links and view audit history. See AI usage, cache hit rate and estimated spend. Invalidate cached question sets. Set quotas, model prices and cache version. Browse audit logs. |
 | **Institution** | Manage students (individually or by CSV import with validated preview), teachers, classes, subjects and enrollments. View the overview dashboard, students needing attention, and assessment and student reports with CSV export. |
-| **Teacher** | Upload PDFs (text extracted per page on the server). Generate quizzes from a PDF, a single topic or several topics (even or weighted). Review, edit, reorder and regenerate individual questions. Publish (immutable versions) and assign to a whole class or selected students. Track assignments; view analytics per student, question and topic. Choose the class's Problem of the Day and view class engagement. |
-| **Student** | Dashboard, assigned quizzes, one-question or list mode with autosave, timer, immediate or after-submission feedback, results with topic strengths and revision suggestions, attempt comparison, and progress charts. SOLZEN XP: level, streak, badges, weekly missions and a daily Problem of the Day. |
+| **Teacher** | Upload PDFs (text extracted per page on the server). Generate quizzes from a PDF, a single topic or several topics (even or weighted). Review, edit, reorder and regenerate individual questions. Publish (immutable versions) and assign to a whole class or selected students. Track assignments; view analytics per student, question and topic. Choose the class's Problem of the Day and view class engagement. Class topic mastery, common misconceptions and AI class suggestions. |
+| **Student** | Dashboard, assigned quizzes, one-question or list mode with autosave, timer, immediate or after-submission feedback, results with topic strengths and revision suggestions, attempt comparison, and progress charts. Topic mastery, adaptive weak-topic practice, revision from mistakes, spaced-repetition reviews, flashcards, a weekly study plan and "what to work on next" suggestions. SOLZEN XP: level, streak, badges, weekly missions and a daily Problem of the Day. |
 
 ## Quick start (local)
 
@@ -160,13 +160,70 @@ XP measures **effort and consistency, not ability**. It lives in its own collect
 - **Tenant isolation:** Riverside has its own seeded XP, streaks and badges. Sign in as `rs.liam.carter` / `DemoStud2026` (or teacher `rs.daniel.okafor` / `DemoTeach2026`) and none of Greenfield's data appears.
 - **Institution** `greenfield.admin`: *Settings → Gamification (SOLZEN XP)*. Turn it off and the student's dashboard card and *Achievements* item disappear.
 
+### Mastery and adaptive learning (Phase B)
+**Academic mastery is the only score teacher, parent and institution reports use.** It comes only from graded teacher-assigned quizzes. Practice, revision, reviews, flashcards and XP never change it, and it never changes XP. Code: `server/src/services/learning/`. All numbers: `server/src/config/learning.ts`.
+
+- **Mastery** (`ConceptMastery`, per student × subject × topic):
+  - The value is an exponentially weighted accuracy over answered questions in time order: `m1 = x1`, `mn = mn-1 + an(xn - mn-1)` with `an = max(0.25, 1/n)`. The first four answers are a plain average; after that, each answer moves mastery 25% of the way. Unanswered questions count as wrong.
+  - Confidence is `1 - e^(-answered/6)`.
+  - Levels: *not enough data* (fewer than 3 answers), *needs work* (< 60%), *developing*, or *mastered* (≥ 80% with confidence ≥ 0.5).
+  - Rows are fully recomputed after every graded attempt (submit, timer auto-submit or expiry), so updates are idempotent and self-healing. Rows are also rebuilt when stale.
+  - It is the single source of **weak topics**: the student, teacher and institution progress views, the Phase A weak-topic mission, adaptive practice, flashcards, the planner and recommendations. The result page's per-attempt "revise" list is still feedback on that attempt only.
+- **Misconception hints:**
+  - Generation asks the model for a short `misconceptionTag` per wrong option (prompt version `mcq-v2`, so cache keys change).
+  - Tags are normalised, dropped from the correct option, stored in the bank and quiz versions, and editable in the quiz editor. They are never sent to students.
+  - *Teacher → Mastery* shows the most frequently chosen misconceptions per class and topic.
+- **Open quizzes never leak:** questions from any quiz version assigned to the student's class that is upcoming or still open are excluded from practice, revision, reviews, flashcards and the Problem of the Day (this also tightens Phase A). Reviews are not created from quizzes that hide correct answers.
+- **Adaptive practice** ("Practise my weak topics"):
+  - Questions come from the institution's published, non-archived bank for the student's class subjects; the bank is always filtered by `institutionId`.
+  - A topic is chosen with weight `(1 - mastery) + 0.15`. Difficulty starts from mastery and moves one step up after a correct answer and one step down after a wrong one.
+  - Grading is on the server. There is one open session per kind, and double answers are rejected.
+  - It earns effort XP (half the quiz rate, within the daily cap; it counts toward streaks and day-based missions). It never changes assignment results or mastery.
+- **Revision from mistakes:**
+  1. Wrong answers from graded attempts and practice in the last N days come first.
+  2. If there are fewer than 5, it tops up from the bank in the same topics.
+  3. Only if still short, it generates similar questions through the **same cached AI pipeline** (cache key, lock, quotas, `AIUsageLog` with feature `revision_generation`). Only subject and topic names are sent. When the quota is exhausted or AI is off, the session starts with what exists, plus a notice.
+- **Spaced repetition:** SM-2 per student × question (`ReviewItem`).
+  - Every missed question is due the next day. Intervals then go 1 → 6 → `round(interval × EF)`, with `EF' = max(1.3, EF + 0.1 - (5-q)(0.08 + (5-q)·0.02))`. Quality is 4 for correct and 1 for wrong.
+  - Reviews are graded on the server. Optimistic concurrency rejects a double answer.
+  - The dashboard shows "Due today".
+- **Flashcards:** the front is the question stem; the back is the correct answer plus the explanation. Order: due reviews, then weak topics, then the rest. *Don't know* schedules (or lapses) the card in the same SM-2 queue. *Know* advances a due card, and otherwise does nothing, so known cards don't flood the queue.
+- **Study planner** (rule-based, 7 days):
+  - assignments go on the day before they are due;
+  - reviews go on their due day;
+  - one revision slot if there are recent mistakes;
+  - weak-topic practice goes on the lightest days.
+
+  At most 4 items a day.
+- **AI recommendations:** a short "what to work on next" for students, and per class for teachers.
+  - Prompts contain only aggregated numbers (topic names, mastery %, confidence, counts, misconception tags). Never names, usernames, emails or ids (tested).
+  - Cached per target per day.
+  - Limited by a per-institution daily cap.
+  - Logged without content.
+  - A rule-based fallback is used when AI is off, fails or is over the cap. `AI_PROVIDER=mock` works.
+
+| Endpoint | Role | Purpose |
+|---|---|---|
+| `GET /api/student/mastery` | student | topic mastery and weak topics |
+| `GET /api/student/reviews/due`, `POST /api/student/reviews/:id/answer` | student | spaced-repetition queue |
+| `GET /api/student/flashcards`, `POST /api/student/flashcards/:id/grade` | student | flashcards (Know / Don't know) |
+| `GET`/`POST /api/student/practice`, `POST /api/student/revision`, `GET /api/student/practice/:id`, `POST /api/student/practice/:id/answer` | student | adaptive practice and revision sessions |
+| `GET /api/student/study-plan`, `GET /api/student/recommendations` | student | weekly plan, what to work on next |
+| `GET /api/teacher/classes/:classId/mastery`, `GET /api/teacher/analytics/misconceptions?classId=`, `GET /api/teacher/classes/:classId/recommendations` | teacher | class mastery, misconceptions, class suggestion |
+| `GET /api/institution/reports/mastery` (and `mastery.csv`) | institution | institution-wide topic mastery |
+
+**Try it:**
+- **Student** `arjun.mehta`: the dashboard shows *Due today* (seeded reviews) and *What to work on next*. Open *Practice* to review, use flashcards, see the week's plan and topic mastery (Percentages and Ratios are weak). Start *Practise my weak topics* or *Revise my mistakes*. *Progress* shows the same mastery.
+- **Teacher** `priya.sharma`: *Mastery*, then *Grade 9 – A*. See the class suggestion, topic mastery, common misconceptions (e.g. "ignores decimal places") and students' weak topics. The quiz editor has a misconception field on each wrong option.
+- **Institution** `greenfield.admin`: *Reports → Topic mastery* (with CSV export). Riverside (`rs.liam.carter`) sees only its own data.
+
 ## Roadmap
 
 | Phase | Feature | Status |
 |---|---|---|
 | Core | AI quizzes from PDFs/topics, question bank, editor, publish/assign, grading, timers, feedback, analytics, reports, CSV onboarding, OCR | Live |
 | A · Gamification | SOLZEN XP, levels, streaks with freezes, 15 badges, weekly missions, Problem of the Day, teacher engagement view | Live |
-| B · Mastery & adaptive | Concept mastery, misconception hints, adaptive practice, spaced repetition, flashcards, study planner, AI recommendations | Planned |
+| B · Mastery & adaptive | Concept mastery, misconception hints, adaptive practice, revision from mistakes, spaced repetition, flashcards, study planner, AI recommendations | Live |
 | C · Competitive | Contests, SOLZEN Rating, leaderboards, friend challenges, live battles, seasons | Planned |
 | D · Teacher & institution | Exam builder, secure exam mode, live classroom quizzes, collaboration, gap reports, parent reports, subscriptions | Planned |
 | E · Toolkit | Revision room, exam simulation, multilingual UI, offline PWA, accessibility pass, portfolio & certificates, image questions, AI doubt assistant | Planned |

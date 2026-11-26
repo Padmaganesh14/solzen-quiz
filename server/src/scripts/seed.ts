@@ -102,19 +102,20 @@ export async function seedDemo() {
 
 /* ------------------------- Demo assessment activity ------------------------- */
 
-const DEMO_QUESTIONS = [
-  { topic: 'Linear equations', q: 'Solve for x: 3x + 5 = 20', opts: ['x = 3', 'x = 5', 'x = 15', 'x = 25/3'], c: 1, e: 'Subtract 5 from both sides to get 3x = 15, then divide both sides by 3 to get x = 5.' },
-  { topic: 'Linear equations', q: 'Which value of y satisfies 2(y − 4) = 10?', opts: ['y = 1', 'y = 7', 'y = 9', 'y = 14'], c: 2, e: 'Divide both sides by 2 to get y − 4 = 5, so y = 9. Expanding first gives 2y − 8 = 10, the same result.' },
-  { topic: 'Linear equations', q: 'A number doubled and then increased by 7 equals 31. What is the number?', opts: ['12', '19', '24', '14'], c: 0, e: 'Write 2n + 7 = 31. Subtract 7 to get 2n = 24, then divide by 2: n = 12.' },
-  { topic: 'Ratios', q: 'Divide 45 in the ratio 2 : 3. What is the larger share?', opts: ['18', '27', '30', '15'], c: 1, e: 'There are 2 + 3 = 5 parts, so one part is 45 ÷ 5 = 9. The larger share is 3 parts: 3 × 9 = 27.' },
-  { topic: 'Ratios', q: 'If 4 notebooks cost ₹120, how much do 7 notebooks cost at the same rate?', opts: ['₹180', '₹200', '₹210', '₹240'], c: 2, e: 'One notebook costs ₹120 ÷ 4 = ₹30, so seven cost 7 × ₹30 = ₹210.' },
-  { topic: 'Percentages', q: 'What is 15% of 240?', opts: ['24', '30', '36', '40'], c: 2, e: '10% of 240 is 24 and 5% is 12, so 15% is 24 + 12 = 36.' },
+const DEMO_QUESTIONS: Array<{ topic: string; q: string; tags?: Array<string | null>; opts: string[]; c: number; e: string }> = [
+  { topic: 'Linear equations', q: 'Solve for x: 3x + 5 = 20', tags: ['adds instead of subtracting', null, 'stops after one step', 'divides before subtracting'], opts: ['x = 3', 'x = 5', 'x = 15', 'x = 25/3'], c: 1, e: 'Subtract 5 from both sides to get 3x = 15, then divide both sides by 3 to get x = 5.' },
+  { topic: 'Linear equations', q: 'Which value of y satisfies 2(y − 4) = 10?', tags: ['subtracts instead of adding', 'forgets to divide by 2', null, 'adds 4 before dividing'], opts: ['y = 1', 'y = 7', 'y = 9', 'y = 14'], c: 2, e: 'Divide both sides by 2 to get y − 4 = 5, so y = 9. Expanding first gives 2y − 8 = 10, the same result.' },
+  { topic: 'Linear equations', q: 'A number doubled and then increased by 7 equals 31. What is the number?', tags: [null, 'forgets to double', 'stops after subtracting', 'adds 7 instead of subtracting'], opts: ['12', '19', '24', '14'], c: 0, e: 'Write 2n + 7 = 31. Subtract 7 to get 2n = 24, then divide by 2: n = 12.' },
+  { topic: 'Ratios', q: 'Divide 45 in the ratio 2 : 3. What is the larger share?', tags: ['gives the smaller share', null, 'uses 45 ÷ 3 × 2 wrongly', 'divides by the ratio sum only'], opts: ['18', '27', '30', '15'], c: 1, e: 'There are 2 + 3 = 5 parts, so one part is 45 ÷ 5 = 9. The larger share is 3 parts: 3 × 9 = 27.' },
+  { topic: 'Ratios', q: 'If 4 notebooks cost ₹120, how much do 7 notebooks cost at the same rate?', tags: ['adds instead of scaling', 'adds the difference in items', null, 'scales by 2'], opts: ['₹180', '₹200', '₹210', '₹240'], c: 2, e: 'One notebook costs ₹120 ÷ 4 = ₹30, so seven cost 7 × ₹30 = ₹210.' },
+  { topic: 'Percentages', q: 'What is 15% of 240?', tags: ['takes 10% only', 'takes 12.5%', null, 'misplaces the decimal'], opts: ['24', '30', '36', '40'], c: 2, e: '10% of 240 is 24 and 5% is 12, so 15% is 24 + 12 = 36.' },
 ];
 
 async function seedQuizActivity(institutionId: Types.ObjectId, teacherId: Types.ObjectId, subjectId: Types.ObjectId, classId: Types.ObjectId, studentIds: Types.ObjectId[], variant = 0) {
   const ids = ['A', 'B', 'C', 'D'];
   const questions = DEMO_QUESTIONS.map((d, i) => {
-    const options = d.opts.map((text, j) => ({ id: ids[j], text }));
+    // Misconception tags on wrong options (teacher-only) so the misconception analytics have demo data.
+    const options = d.opts.map((text, j) => ({ id: ids[j], text, ...(d.tags?.[j] ? { misconceptionTag: d.tags[j]! } : {}) }));
     return { qid: `demo${i + 1}`, questionHash: questionHash({ question: d.q, options }), question: d.q, options, correctOptionId: ids[d.c], explanation: d.e, topic: d.topic, difficulty: 'Medium', marks: 1 };
   });
   const settings = { title: 'Algebra & ratios check-in', subjectId, subjectName: 'Mathematics', language: 'English', difficulty: 'Medium', marksPerQuestion: 1, negativeMarking: 0, durationMinutes: 20, maxAttempts: 2, immediateFeedback: true, showCorrectAnswers: true, displayMode: 'one' };

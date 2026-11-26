@@ -9,3 +9,4 @@ export * from './PlatformSetting';
 export * from './Quiz';
 export * from './AI';
 export * from './Gamification';
+export * from './Learning';

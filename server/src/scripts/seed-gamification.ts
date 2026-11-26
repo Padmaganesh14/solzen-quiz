@@ -1,10 +1,13 @@
 import type { Types } from 'mongoose';
 import { Class, DailyProblemResponse, Institution, QuizAttempt } from '../models';
 import { addDays, dailyProblemFor, dayKey, onAttemptGraded, onDailyProblemAnswered } from '../services/gamification';
+import { onAttemptGradedLearning } from '../services/learning';
+import { ReviewItem } from '../models';
 
 /*
  * Development-only: replays the seeded history through the real award hooks, and adds a week of
- * Problem-of-the-Day answers, so the demo student has XP, a level, a streak, badges and missions.
+ * Problem-of-the-Day answers, so the demo student has XP, a level, a streak, badges, missions,
+ * academic mastery and a review queue.
  */
 
 export async function seedGamification(institutionId: Types.ObjectId, classId: Types.ObjectId, studentIds: Types.ObjectId[], potdDays = 6) {
@@ -16,7 +19,8 @@ export async function seedGamification(institutionId: Types.ObjectId, classId: T
 
   const events: Array<{ at: Date; run: () => Promise<unknown> }> = [];
   const attempts = await QuizAttempt.find({ institutionId, status: 'submitted', studentId: { $in: studentIds } }).select('_id submittedAt').lean();
-  for (const a of attempts) events.push({ at: a.submittedAt!, run: () => onAttemptGraded(a) });
+  // Same post-grading hooks as finalize(): mastery + review schedule, then XP.
+  for (const a of attempts) events.push({ at: a.submittedAt!, run: async () => { await onAttemptGradedLearning(a); await onAttemptGraded(a); } });
 
   // Problems of the Day for the last `potdDays` days (not today, so the demo student can answer it live).
   for (let back = potdDays; back >= 1; back--) {
@@ -37,4 +41,7 @@ export async function seedGamification(institutionId: Types.ObjectId, classId: T
   // Chronological replay so streaks, missions and badges unfold as they would have.
   events.sort((a, b) => a.at.getTime() - b.at.getTime());
   for (const e of events) await e.run();
+
+  // Demo: the first student's missed questions are due for review today.
+  if (studentIds[0]) await ReviewItem.updateMany({ institutionId, studentId: studentIds[0] }, { dueDay: today });
 }

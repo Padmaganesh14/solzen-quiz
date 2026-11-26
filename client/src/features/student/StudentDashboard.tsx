@@ -11,6 +11,7 @@ import { useAuth } from '@/lib/auth';
 import { formatDate, formatDateTime } from '@/lib/format';
 import type { Progress } from '@/features/common/ProgressView';
 import { GamificationStrip } from './gamification';
+import { LearningStrip } from './learning';
 
 /* --------------------------------- Data ---------------------------------- */
 
@@ -492,6 +493,7 @@ export function StudentDashboard() {
       ) : (
         <>
           <GamificationStrip />
+          <LearningStrip />
           <section aria-label="Summary" className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4 [&>*]:min-w-0">
             <KpiCard
               label="Quizzes to do"

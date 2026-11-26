@@ -34,7 +34,18 @@ export const SUBJECT_REQUIRED = 'Please select a subject';
 export const questionOptionSchema = z.object({
   id: z.enum(OPTION_IDS),
   text: z.string().trim().min(1).max(500),
+  /**
+   * Short label of the misconception a wrong option represents (e.g. "adds denominators").
+   * Teacher-only: never sent to students. Ignored on the correct option.
+   */
+  misconceptionTag: z.string().trim().max(80).optional(),
 });
+
+/** Normalises a misconception tag for grouping: trimmed, collapsed whitespace, lower case, at most 80 chars. */
+export function normalizeMisconceptionTag(tag: string | null | undefined): string | undefined {
+  const t = (tag ?? '').replace(/\s+/g, ' ').trim().toLowerCase().slice(0, 80);
+  return t ? t : undefined;
+}
 
 export const questionSchema = z
   .object({

@@ -1,6 +1,6 @@
 import { Router } from 'express';
 import { Types } from 'mongoose';
-import { answerSchema, dailyProblemAnswerSchema, xpHistoryQuerySchema } from '@portal/shared';
+import { answerSchema, dailyProblemAnswerSchema, flashcardGradeSchema, flashcardQuerySchema, practiceAnswerSchema, reviewAnswerSchema, startPracticeSchema, startRevisionSchema, xpHistoryQuerySchema } from '@portal/shared';
 import { AppError, badRequest, conflict, forbidden, isDuplicateKeyError, notFound } from '../../lib/errors';
 import { ah, ok } from '../../lib/http';
 import { guard, tenantOf, type AuthContext } from '../../middleware/auth';
@@ -10,6 +10,7 @@ import { publicUser } from '../../services/accounts';
 import { audit } from '../../services/audit';
 import { feedbackPolicy, gradeAnswer, gradeAttempt } from '../../services/grading';
 import { studentProgress } from '../../services/progress';
+import { answerPractice, answerReview, dueReviews, flashcards, getSession, gradeFlashcard, masteryFor, onAttemptGradedLearning, recentSessions, recommendationFor, startAdaptive, startRevision, studyPlanFor, weakTopicsOf } from '../../services/learning';
 import { badgesFor, institutionGamification, onAttemptGraded, onDailyProblemAnswered, studentDailyProblem, studentView, todaysClassFor, summaryFor, todayFor, xpHistory } from '../../services/gamification';
 
 export const studentRouter = Router();
@@ -72,7 +73,8 @@ async function finalize(attempt: Attempt, version: QuizVersionDoc, auto: boolean
       );
     }),
   );
-  // XP, streaks, missions and badges. Never throws, so grading can't be broken by it; idempotent.
+  // Academic mastery + review schedule, then XP. Neither throws, so grading can't be broken; both idempotent.
+  await onAttemptGradedLearning(closed);
   await onAttemptGraded(closed);
   return closed;
 }
@@ -478,5 +480,137 @@ studentRouter.post(
     }
     const rewards = await onDailyProblemAnswered(response!);
     ok(res, { alreadyAnswered, problem: studentView(klass, dp.day, dp as never, response), rewards });
+  }),
+);
+
+/* ------------------------- Mastery & adaptive learning ------------------------ */
+// Academic mastery comes only from graded assignments. Practice, reviews and flashcards below never
+// change it or any assignment result; practice earns effort XP only.
+
+studentRouter.get(
+  '/mastery',
+  ah(async (req, res) => {
+    const ctx = tenantOf(req);
+    const rows = await masteryFor(ctx.institutionId, ctx.userId);
+    ok(res, { items: rows, weakTopics: weakTopicsOf(rows) });
+  }),
+);
+
+studentRouter.get(
+  '/reviews/due',
+  ah(async (req, res) => {
+    const ctx = tenantOf(req);
+    ok(res, await dueReviews(ctx.institutionId, ctx.userId));
+  }),
+);
+
+studentRouter.post(
+  '/reviews/:id/answer',
+  validate(reviewAnswerSchema),
+  ah(async (req, res) => {
+    const ctx = tenantOf(req);
+    ok(res, await answerReview(ctx.institutionId, ctx.userId, idParam(req), req.body.selectedOptionId));
+  }),
+);
+
+studentRouter.get(
+  '/flashcards',
+  validate(flashcardQuerySchema, 'query'),
+  ah(async (req, res) => {
+    const ctx = tenantOf(req);
+    const q = queryOf(req, flashcardQuerySchema);
+    const weak = weakTopicsOf(await masteryFor(ctx.institutionId, ctx.userId)).map((r) => r.topic.toLowerCase().replace(/\s+/g, ' ').trim());
+    ok(res, { items: await flashcards(ctx.institutionId, ctx.userId, { subjectName: q.subjectName, topic: q.topic, limit: q.limit, weakTopicKeys: weak }) });
+  }),
+);
+
+studentRouter.post(
+  '/flashcards/:hash/grade',
+  validate(flashcardGradeSchema),
+  ah(async (req, res) => {
+    const ctx = tenantOf(req);
+    const hash = req.params.hash;
+    if (!/^[\w-]{1,128}$/.test(hash)) throw badRequest('Invalid card'); // card id = question hash
+    ok(res, await gradeFlashcard(ctx.institutionId, ctx.userId, hash, req.body.known));
+  }),
+);
+
+studentRouter.get(
+  '/practice',
+  ah(async (req, res) => {
+    const ctx = tenantOf(req);
+    const rows = await masteryFor(ctx.institutionId, ctx.userId);
+    ok(res, { sessions: await recentSessions(ctx.institutionId, ctx.userId), weakTopics: weakTopicsOf(rows) });
+  }),
+);
+
+studentRouter.post(
+  '/practice',
+  validate(startPracticeSchema),
+  ah(async (req, res) => {
+    const ctx = tenantOf(req);
+    const s = await startAdaptive(ctx.institutionId, ctx.userId, req.body);
+    await audit(req, { action: 'practice.started', targetType: 'PracticeSession', targetId: s._id, summary: 'Started weak-topic practice' });
+    ok(res, { id: s._id.toString() }, 201);
+  }),
+);
+
+studentRouter.post(
+  '/revision',
+  validate(startRevisionSchema),
+  ah(async (req, res) => {
+    const ctx = tenantOf(req);
+    const s = await startRevision(ctx.institutionId, ctx.userId, req.body, req.requestId ?? 'revision');
+    await audit(req, { action: 'practice.revision_started', targetType: 'PracticeSession', targetId: s._id, summary: 'Started revision from mistakes' });
+    ok(res, { id: s._id.toString() }, 201);
+  }),
+);
+
+studentRouter.get(
+  '/practice/:id',
+  ah(async (req, res) => {
+    const ctx = tenantOf(req);
+    ok(res, { session: await getSession(ctx.institutionId, ctx.userId, idParam(req)) });
+  }),
+);
+
+studentRouter.post(
+  '/practice/:id/answer',
+  validate(practiceAnswerSchema),
+  ah(async (req, res) => {
+    const ctx = tenantOf(req);
+    ok(res, await answerPractice(ctx.institutionId, ctx.userId, idParam(req), req.body.index, req.body.selectedOptionId));
+  }),
+);
+
+studentRouter.get(
+  '/study-plan',
+  ah(async (req, res) => {
+    const ctx = tenantOf(req);
+    ok(res, await studyPlanFor(ctx.institutionId, ctx.userId));
+  }),
+);
+
+studentRouter.get(
+  '/recommendations',
+  ah(async (req, res) => {
+    const ctx = tenantOf(req);
+    const rec = await recommendationFor({
+      institutionId: ctx.institutionId,
+      scope: 'student',
+      targetId: ctx.userId,
+      userId: ctx.userId,
+      // Aggregated numbers only: no name, username, email or id reaches the prompt.
+      facts: async () => {
+        const [rows, due, items] = await Promise.all([masteryFor(ctx.institutionId, ctx.userId), dueReviews(ctx.institutionId, ctx.userId), listForStudent(ctx)]);
+        const week = Date.now() + 7 * 86_400_000;
+        return {
+          topics: rows.filter((r) => r.answered > 0).map((r) => ({ subjectName: r.subjectName, topic: r.topic, mastery: r.mastery, confidence: r.confidence, answered: r.answered })),
+          dueReviews: due.total,
+          upcomingDeadlines: items.filter((i) => ['available', 'in_progress'].includes(i.status) && new Date(i.dueAt).getTime() <= week).length,
+        };
+      },
+    });
+    ok(res, rec);
   }),
 );

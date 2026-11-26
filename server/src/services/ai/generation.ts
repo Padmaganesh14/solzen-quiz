@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { Types } from 'mongoose';
-import { OPTION_IDS, questionSchema, type Difficulty, type GenerationRequest, type QuestionInput } from '@portal/shared';
+import { normalizeMisconceptionTag, OPTION_IDS, questionSchema, type Difficulty, type GenerationRequest, type QuestionInput } from '@portal/shared';
 import { AppError, badRequest, isDuplicateKeyError, notFound, serviceUnavailable, tooMany } from '../../lib/errors';
 import { logger } from '../../lib/logger';
 import { AIUsageLog, GenerationJob, LearningMaterial, Question, QuizGenerationCache } from '../../models/AI';
@@ -39,7 +39,11 @@ export function validateQuestions(raw: RawQuestion[], opts: { optionCount: numbe
     }
     // Re-letter options A, B, C… in order so ids are always consistent.
     const correctIndex = r.options.findIndex((o) => o.id === r.correctOptionId);
-    const options = r.options.map((o, i) => ({ id: OPTION_IDS[i], text: (o.text ?? '').trim() }));
+    // Misconception tags are kept on wrong options only; the correct option never carries one.
+    const options = r.options.map((o, i) => {
+      const tag = i === correctIndex ? undefined : normalizeMisconceptionTag(o.misconceptionTag);
+      return { id: OPTION_IDS[i], text: (o.text ?? '').trim(), ...(tag ? { misconceptionTag: tag } : {}) };
+    });
     const topic = opts.topics.find((t) => normText(t) === normText(r.topic ?? '')) ?? (r.topic?.trim() || fallbackTopic);
     const parsed = questionSchema.safeParse({
       question: (r.question ?? '').trim(),
@@ -182,14 +186,17 @@ async function logUsage(entry: { institutionId: Id; userId: Id; model: string; c
   await AIUsageLog.create({ ...entry, estimatedCostUsd: estimateCost(settings, entry.model, entry.inputTokens ?? 0, entry.outputTokens ?? 0) }).catch((err) => logger.warn({ err }, 'usage log failed'));
 }
 
+/** Question-generation features counted by the quotas (recommendations have their own cap). */
+const GENERATION_FEATURES = ['quiz_generation', 'question_regeneration', 'revision_generation'];
+
 /** Enforces per-teacher hourly and per-institution daily limits on billable AI calls. */
 async function assertQuota(actor: Actor) {
   const settings = await getSettings();
   const hourAgo = new Date(Date.now() - 3600_000);
   const dayAgo = new Date(Date.now() - 86400_000);
   const [teacherCalls, institutionCalls, inst] = await Promise.all([
-    AIUsageLog.countDocuments({ userId: actor.userId, cacheHit: false, createdAt: { $gte: hourAgo } }),
-    AIUsageLog.countDocuments({ institutionId: actor.institutionId, cacheHit: false, createdAt: { $gte: dayAgo } }),
+    AIUsageLog.countDocuments({ userId: actor.userId, cacheHit: false, feature: { $in: GENERATION_FEATURES }, createdAt: { $gte: hourAgo } }),
+    AIUsageLog.countDocuments({ institutionId: actor.institutionId, cacheHit: false, feature: { $in: GENERATION_FEATURES }, createdAt: { $gte: dayAgo } }),
     Institution.findById(actor.institutionId).select('dailyGenerationQuota').lean(),
   ]);
   if (teacherCalls >= settings.teacherHourlyGenerationLimit) throw tooMany('You have reached the hourly limit for AI generation. Try again later.');
@@ -239,12 +246,16 @@ export async function startGeneration(request: GenerationRequest, actor: Actor, 
   return job;
 }
 
-async function runJob(jobId: Id, prepared: Prepared, actor: Actor, correlationId: string) {
+/**
+ * Cache lookup, generation lock, model call, validation and bank persistence for one prepared
+ * request. Shared by teacher generation jobs and student revision top-ups; logs every request
+ * to AIUsageLog (hit or miss) under `feature`.
+ */
+async function resolveQuestionSet(prepared: Prepared, actor: Actor, correlationId: string, feature = 'quiz_generation') {
   const started = Date.now();
   const gen = generator();
   const settings = await getSettings();
   const r = prepared.request;
-  await GenerationJob.updateOne({ _id: jobId }, { status: 'running' });
   const meta = {
     scope: prepared.scope,
     institutionId: prepared.institutionId,
@@ -259,9 +270,8 @@ async function runJob(jobId: Id, prepared: Prepared, actor: Actor, correlationId
     for (let round = 0; round < 3; round++) {
       const got = await acquire(meta);
       if (got.kind === 'hit') {
-        await GenerationJob.updateOne({ _id: jobId }, { status: 'succeeded', cacheHit: true, cacheId: got.entry._id, questionIds: got.entry.questionIds, finishedAt: new Date(), warnings: prepared.truncated ? ['Long material was sampled to fit the generation budget.'] : [] });
-        await logUsage({ institutionId: actor.institutionId, userId: actor.userId, model: got.entry.model ?? gen.model, cacheHit: true, status: 'success', durationMs: Date.now() - started, questionCount: got.entry.questionIds.length, correlationId });
-        return;
+        await logUsage({ institutionId: actor.institutionId, userId: actor.userId, model: got.entry.model ?? gen.model, cacheHit: true, status: 'success', durationMs: Date.now() - started, questionCount: got.entry.questionIds.length, correlationId, feature });
+        return { cacheHit: true, cacheId: got.entry._id, questionIds: got.entry.questionIds as Id[], warnings: [] as string[] };
       }
       if (got.kind === 'wait') {
         await waitForEntry(got.entry._id);
@@ -281,10 +291,8 @@ async function runJob(jobId: Id, prepared: Prepared, actor: Actor, correlationId
         });
         const ids = await persistQuestions(result.questions, prepared.scope, prepared.institutionId, { subject: r.subject, language: r.language });
         await complete(got.entry._id, got.token, ids, settings.cacheTtlDays);
-        const warnings = [...result.warnings, ...(prepared.truncated ? ['Long material was sampled to fit the generation budget.'] : [])];
-        await GenerationJob.updateOne({ _id: jobId }, { status: 'succeeded', cacheHit: false, cacheId: got.entry._id, questionIds: ids, warnings, finishedAt: new Date() });
-        await logUsage({ institutionId: actor.institutionId, userId: actor.userId, model: result.model, cacheHit: false, status: 'success', inputTokens: result.inputTokens, outputTokens: result.outputTokens, durationMs: Date.now() - started, questionCount: ids.length, correlationId });
-        return;
+        await logUsage({ institutionId: actor.institutionId, userId: actor.userId, model: result.model, cacheHit: false, status: 'success', inputTokens: result.inputTokens, outputTokens: result.outputTokens, durationMs: Date.now() - started, questionCount: ids.length, correlationId, feature });
+        return { cacheHit: false, cacheId: got.entry._id, questionIds: ids, warnings: result.warnings };
       } catch (err) {
         await fail(got.entry._id, got.token, err instanceof AppError ? err.code : 'ERROR');
         throw err;
@@ -294,11 +302,37 @@ async function runJob(jobId: Id, prepared: Prepared, actor: Actor, correlationId
     }
     throw new AppError(503, 'AI_BUSY', 'Generation is taking longer than expected. Please try again.');
   } catch (err) {
+    await logUsage({ institutionId: actor.institutionId, userId: actor.userId, model: gen.model, cacheHit: false, status: 'failed', durationMs: Date.now() - started, errorCode: err instanceof AppError ? err.code : 'ERROR', correlationId, feature });
+    throw err;
+  }
+}
+
+async function runJob(jobId: Id, prepared: Prepared, actor: Actor, correlationId: string) {
+  await GenerationJob.updateOne({ _id: jobId }, { status: 'running' });
+  try {
+    const set = await resolveQuestionSet(prepared, actor, correlationId);
+    const warnings = [...set.warnings, ...(prepared.truncated ? ['Long material was sampled to fit the generation budget.'] : [])];
+    await GenerationJob.updateOne({ _id: jobId }, { status: 'succeeded', cacheHit: set.cacheHit, cacheId: set.cacheId, questionIds: set.questionIds, warnings, finishedAt: new Date() });
+  } catch (err) {
     const message = err instanceof AppError ? err.message : 'Question generation failed unexpectedly';
     if (!(err instanceof AppError)) logger.error({ err, correlationId }, 'generation job failed');
     await GenerationJob.updateOne({ _id: jobId }, { status: 'failed', error: message, finishedAt: new Date() });
-    await logUsage({ institutionId: actor.institutionId, userId: actor.userId, model: gen.model, cacheHit: false, status: 'failed', durationMs: Date.now() - started, errorCode: err instanceof AppError ? err.code : 'ERROR', correlationId });
   }
+}
+
+/**
+ * Synchronous variant for server-initiated top-ups (revision from mistakes). Same cache key,
+ * lock, quotas and usage log as teacher generation. Quotas gate only likely cache misses.
+ */
+export async function generateQuestionSetNow(request: GenerationRequest, actor: Actor, correlationId: string, feature: string) {
+  const prepared = await prepare(request, actor);
+  const cached = await QuizGenerationCache.findOne({ scope: prepared.scope, institutionId: prepared.institutionId, cacheKey: prepared.cacheKey, status: 'ready' }).select('expiresAt').lean();
+  const likelyHit = Boolean(cached && (!cached.expiresAt || cached.expiresAt > new Date()));
+  if (!likelyHit) {
+    if (!generator().configured) throw serviceUnavailable('AI question generation is not configured.');
+    await assertQuota(actor);
+  }
+  return resolveQuestionSet(prepared, actor, correlationId, feature);
 }
 
 /** Marks jobs orphaned by a server restart as failed so clients stop polling. */

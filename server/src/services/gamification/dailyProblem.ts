@@ -6,6 +6,7 @@ import { badRequest, conflict, isDuplicateKeyError, notFound } from '../../lib/e
 import { Class, Enrollment, Subject } from '../../models/Academic';
 import { DailyProblem, DailyProblemResponse, type DailyProblemDoc } from '../../models/Gamification';
 import { Quiz, QuizVersion } from '../../models/Quiz';
+import { lockedVersionIds } from '../learning/pool';
 import { addDays, dayIndex } from './time';
 
 type Id = Types.ObjectId;
@@ -29,7 +30,8 @@ async function classSubjects(institutionId: Id, klass: ClassLike) {
 
 /**
  * Distinct questions (by hash) from the institution's published quiz versions for the class's
- * subjects. Excludes archived quizzes and, optionally, questions this class saw in the last 30 days.
+ * subjects. Excludes archived quizzes, quizzes the class still has open or upcoming, and optionally
+ * questions this class saw in the last 30 days.
  */
 export async function candidatePool(institutionId: Id, klass: ClassLike, day: string, opts: { excludeRecent?: boolean; search?: string; limit?: number } = {}) {
   const { ids, names } = await classSubjects(institutionId, klass);
@@ -41,8 +43,10 @@ export async function candidatePool(institutionId: Id, klass: ClassLike, day: st
       ? []
       : await DailyProblem.find({ institutionId, classId: klass._id, day: { $gte: addDays(day, -GAMIFICATION.dailyProblem.noRepeatDays), $lt: day } }).distinct('questionHash');
   const search = opts.search?.trim();
+  // Never reveal answers of a quiz this class still has open (or upcoming).
+  const locked = await lockedVersionIds(institutionId, [klass._id]);
   return QuizVersion.aggregate<Candidate>([
-    { $match: { institutionId, quizId: { $in: quizIds }, $or: [{ subjectId: { $in: ids } }, { subjectName: { $in: names } }] } },
+    { $match: { institutionId, quizId: { $in: quizIds }, ...(locked.length ? { _id: { $nin: locked } } : {}), $or: [{ subjectId: { $in: ids } }, { subjectName: { $in: names } }] } },
     { $sort: { createdAt: -1 } },
     { $unwind: '$questions' },
     ...(search ? [{ $match: { 'questions.question': { $regex: search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' } } }] : []),

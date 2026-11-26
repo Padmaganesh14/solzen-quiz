@@ -23,6 +23,11 @@ AI_PROVIDER=openai
   - Changing the model or the prompt version (`PROMPT_VERSION` in `server/src/services/ai/normalize.ts`) also produces new keys.
   - `cacheTtlDays` sets an optional expiry.
 
+### Misconception tags, revision top-ups and recommendations
+- Generated questions carry a short `misconceptionTag` for each wrong option (prompt version `mcq-v2`). Tags are teacher-only and power *Teacher → Mastery → Common misconceptions*.
+- *Revision from mistakes* may top up through the same cached pipeline (feature `revision_generation` in `AIUsageLog`, counted against the same quotas). Only subject and topic names are sent.
+- Recommendations (`feature: recommendation`) send only aggregated numbers (topic names, percentages, counts), never names or ids. They are cached per student/class per day and capped per institution per day (`LEARNING.recommendations.dailyAiCallsPerInstitution`), with a rule-based fallback.
+
 ### Local development without a key
 `AI_PROVIDER=mock` uses a deterministic offline generator whose questions are marked `[Demo]`. The server refuses this setting when `NODE_ENV=production`.
 

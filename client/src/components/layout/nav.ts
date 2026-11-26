@@ -2,6 +2,7 @@ import {
   BarChart3,
   BookOpen,
   Bot,
+  Brain,
   Building2,
   CalendarCheck,
   ClipboardList,
@@ -13,6 +14,7 @@ import {
   ScrollText,
   Settings,
   Shapes,
+  Target,
   Trophy,
   UserCircle,
   Users,
@@ -32,6 +34,7 @@ export const NAV: Record<Role, NavItem[]> = {
   student: [
     { to: '/student/dashboard', label: 'Dashboard', icon: LayoutDashboard },
     { to: '/student/quizzes', label: 'My quizzes', icon: ClipboardList },
+    { to: '/student/practice', label: 'Practice', icon: Brain },
     { to: '/student/progress', label: 'Progress', icon: LineChart },
     { to: '/student/achievements', label: 'Achievements', icon: Trophy, gamification: true },
     { to: '/student/profile', label: 'Profile', icon: UserCircle },
@@ -43,6 +46,7 @@ export const NAV: Record<Role, NavItem[]> = {
     { to: '/teacher/assignments', label: 'Assignments', icon: CalendarCheck },
     { to: '/teacher/students', label: 'Students', icon: GraduationCap },
     { to: '/teacher/analytics', label: 'Analytics', icon: BarChart3 },
+    { to: '/teacher/mastery', label: 'Mastery', icon: Target },
     { to: '/teacher/engagement', label: 'Engagement', icon: Flame, gamification: true },
   ],
   institution: [

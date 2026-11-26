@@ -14,6 +14,9 @@ export const GAMIFICATION = {
     dailyCap: 500,
     dailyProblemCorrect: 25,
     dailyProblemAttempt: 5,
+    /** Self-directed practice (adaptive or revision): effort XP, half the quiz rate. Counts toward the daily cap. */
+    practicePerCorrect: 5,
+    practiceCompletion: 10,
   },
   /** Level n+1 starts at round(base * n^exponent) cumulative XP; every student starts at level 1. */
   level: { base: 100, exponent: 1.5, max: 200 },

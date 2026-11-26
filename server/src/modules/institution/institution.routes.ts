@@ -13,6 +13,7 @@ import { audit } from '../../services/audit';
 import { parseCsv, toCsv } from '../../services/csv';
 import { createMember, issueCredentialLink, listMembers, setMemberStatus, updateMember, withClasses, type MemberRole } from '../../services/members';
 import { studentProgress } from '../../services/progress';
+import { groupMastery } from '../../services/learning';
 
 export const institutionRouter = Router();
 institutionRouter.use(...guard('institution'));
@@ -404,6 +405,15 @@ institutionRouter.get(
   }),
 );
 
+/** Institution-wide topic mastery (academic mastery only; XP never feeds it). */
+institutionRouter.get(
+  '/reports/mastery',
+  ah(async (req, res) => {
+    const { institutionId } = tenantOf(req);
+    ok(res, { items: await groupMastery(institutionId) });
+  }),
+);
+
 institutionRouter.get(
   '/reports/:kind.csv',
   ah(async (req, res) => {
@@ -422,6 +432,10 @@ institutionRouter.get(
         ['Student', 'Username', 'Assigned', 'Completed', 'Overdue', 'Average %', 'Needs attention'],
         rows.map((r) => [r.fullName, r.username, r.assigned, r.completed, r.overdue, r.average?.toFixed(1), r.needsAttention ? r.reason : '']),
       );
+    } else if (kind === 'mastery') {
+      const { institutionId } = tenantOf(req);
+      const rows = await groupMastery(institutionId);
+      csv = toCsv(['Subject', 'Topic', 'Average mastery %', 'Students assessed', 'Students below threshold'], rows.map((r) => [r.subjectName, r.topic, r.averageMastery.toFixed(1), r.students, r.weakStudents]));
     } else throw notFound('Unknown report');
     await audit(req, { action: 'report.exported', summary: `Exported ${kind} report` });
     res.setHeader('Content-Type', 'text/csv; charset=utf-8');

@@ -3,6 +3,7 @@ import { XP_REASON_LABELS, type BadgeView, type EngagementRow, type Gamification
 import { GAMIFICATION } from '../../config/gamification';
 import { logger } from '../../lib/logger';
 import { Enrollment } from '../../models/Academic';
+import { PracticeSession } from '../../models/Learning';
 import { DailyProblemResponse, GamificationActivity, StudentBadge, StudentMission, StudentStats, XpEvent } from '../../models/Gamification';
 import { Institution } from '../../models/Institution';
 import { QuizAttempt, QuizVersion, StudentAnswer } from '../../models/Quiz';
@@ -19,7 +20,7 @@ import { addDays, dayKey, weekStart } from './time';
 type Id = Types.ObjectId;
 const X = GAMIFICATION.xp;
 /** Reasons that count toward the daily cap. Mission rewards are exempt. */
-const CAPPED_REASONS: XpReason[] = ['quiz_correct', 'quiz_completion', 'quiz_perfect', 'daily_problem_correct', 'daily_problem_attempt'];
+const CAPPED_REASONS: XpReason[] = ['quiz_correct', 'quiz_completion', 'quiz_perfect', 'daily_problem_correct', 'daily_problem_attempt', 'practice_correct', 'practice_completion'];
 
 /* ------------------------------- Institution -------------------------------- */
 
@@ -133,19 +134,24 @@ interface DailySource {
   kind: 'daily_problem';
   correct: boolean;
 }
+interface PracticeSource {
+  kind: 'practice';
+  correctXp: number;
+  answered: number;
+}
 interface Source {
   institutionId: Id;
   studentId: Id;
-  sourceType: 'attempt' | 'daily_problem';
+  sourceType: 'attempt' | 'daily_problem' | 'practice';
   sourceId: Id;
   at: Date;
-  detail: AttemptSource | DailySource;
+  detail: AttemptSource | DailySource | PracticeSource;
 }
 
 interface Line {
   reason: XpReason;
   amount: number;
-  sourceType: 'attempt' | 'daily_problem' | 'mission';
+  sourceType: 'attempt' | 'daily_problem' | 'mission' | 'practice';
   sourceId: Id;
 }
 
@@ -208,6 +214,9 @@ async function processSource(src: Source): Promise<Rewards | null> {
       if (d.questionCount > 0 && d.correctCount === d.questionCount) own.push({ ...base, reason: 'quiz_perfect', amount: X.perfect });
     } else if (d.kind === 'daily_problem') {
       own.push({ ...base, reason: d.correct ? 'daily_problem_correct' : 'daily_problem_attempt', amount: d.correct ? X.dailyProblemCorrect : X.dailyProblemAttempt });
+    } else if (d.kind === 'practice') {
+      if (d.correctXp > 0) own.push({ ...base, reason: 'practice_correct', amount: d.correctXp });
+      if (d.answered > 0) own.push({ ...base, reason: 'practice_completion', amount: X.practiceCompletion });
     }
 
     // 2. Daily cap (institution day).
@@ -246,6 +255,8 @@ async function processSource(src: Source): Promise<Rewards | null> {
       bests.bestScorePct = Math.max(bests.bestScorePct ?? 0, Math.round(d.percentage * 10) / 10);
       if (perfect && d.durationSeconds > 0) bests.fastestPerfectSeconds = Math.min(bests.fastestPerfectSeconds ?? Infinity, d.durationSeconds);
       event = { kind: 'attempt', xpEligible, correctCount: d.correctCount, percentage: d.percentage, perfect, topics: d.topics, newDay: streak.newDay, currentStreak: streak.state.currentStreak };
+    } else if (d.kind === 'practice') {
+      event = { kind: 'practice', newDay: streak.newDay, currentStreak: streak.state.currentStreak };
     } else {
       counters.dailyProblemsAnswered += 1;
       if (d.correct) counters.dailyProblemsCorrect += 1;
@@ -355,6 +366,24 @@ async function awardAttempt(attemptId: Id) {
       topics: [...new Set(version.questions.map((q) => q.topic))],
     },
   });
+}
+
+async function awardPractice(sessionId: Id) {
+  const session = await PracticeSession.findById(sessionId).lean();
+  if (!session || session.status !== 'completed') return null;
+  const answered = session.items.filter((i) => i.answeredAt);
+  const correctXp = Math.round(answered.filter((i) => i.isCorrect).reduce((s, i) => s + X.practicePerCorrect * (X.difficultyMultiplier[i.difficulty ?? 'Medium'] ?? 1), 0));
+  return processSource({ institutionId: session.institutionId, studentId: session.studentId, sourceType: 'practice', sourceId: session._id, at: session.completedAt ?? new Date(), detail: { kind: 'practice', correctXp, answered: answered.length } });
+}
+
+/** Entry point after a practice session completes. Effort XP only; never throws; safe to re-run. */
+export async function onPracticeCompleted(session: { _id: Id }): Promise<Rewards | null> {
+  try {
+    return await awardPractice(session._id);
+  } catch (err) {
+    logger.error({ err, sessionId: session._id.toString() }, 'Gamification award for practice failed');
+    return null;
+  }
 }
 
 async function awardDailyProblem(responseId: Id) {

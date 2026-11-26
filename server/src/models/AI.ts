@@ -1,7 +1,8 @@
 import { Schema, model, type InferSchemaType, type Types } from 'mongoose';
 import { DIFFICULTIES, OPTION_IDS } from '@portal/shared';
 
-const optionSchema = new Schema({ id: { type: String, enum: OPTION_IDS, required: true }, text: { type: String, required: true } }, { _id: false });
+// `misconceptionTag` labels what a wrong option represents. Teacher-facing only; never sent to students.
+const optionSchema = new Schema({ id: { type: String, enum: OPTION_IDS, required: true }, text: { type: String, required: true }, misconceptionTag: { type: String, maxlength: 80 } }, { _id: false });
 
 /**
  * Reusable question bank. Deduplicated by a normalized hash, enforced by a unique index

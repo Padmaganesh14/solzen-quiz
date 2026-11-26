@@ -14,10 +14,12 @@ export const XP_REASONS = [
   'daily_problem_correct',
   'daily_problem_attempt',
   'mission_complete',
+  'practice_correct',
+  'practice_completion',
 ] as const;
 export type XpReason = (typeof XP_REASONS)[number];
 
-export const XP_SOURCE_TYPES = ['attempt', 'daily_problem', 'mission'] as const;
+export const XP_SOURCE_TYPES = ['attempt', 'daily_problem', 'mission', 'practice'] as const;
 export type XpSourceType = (typeof XP_SOURCE_TYPES)[number];
 
 export const DEFAULT_TIMEZONE = 'Asia/Kolkata';
@@ -201,4 +203,6 @@ export const XP_REASON_LABELS: Record<XpReason, string> = {
   daily_problem_correct: 'Problem of the Day: correct',
   daily_problem_attempt: 'Problem of the Day: attempted',
   mission_complete: 'Mission completed',
+  practice_correct: 'Practice: correct answers',
+  practice_completion: 'Practice set completed',
 };

@@ -2,7 +2,7 @@
  * SOLZEN XP (gamification). The only entry points for awards are `onAttemptGraded` and
  * `onDailyProblemAnswered`; both are idempotent and never throw.
  */
-export { onAttemptGraded, onDailyProblemAnswered, summaryFor, badgesFor, xpHistory, classEngagement, catchUp, institutionGamification, todayFor, ensureMissions } from './service';
+export { onAttemptGraded, onDailyProblemAnswered, onPracticeCompleted, summaryFor, badgesFor, xpHistory, classEngagement, catchUp, institutionGamification, todayFor, ensureMissions } from './service';
 export { dailyProblemFor, overrideDailyProblem, candidatePool, studentDailyProblem, studentClasses, todaysClassFor, rotatedClass, studentView } from './dailyProblem';
 export { levelFor, levelProgress, xpForLevel } from './levels';
 export { applyActiveDay, streakView, emptyStreak } from './streak';

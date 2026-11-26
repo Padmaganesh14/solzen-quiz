@@ -5,7 +5,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { toast } from 'sonner';
 import { z } from 'zod';
 import { AlertTriangle, BookOpen, CheckCircle2, ClipboardList, Download, GraduationCap, Pencil, Plus, Shapes, Target, Trash2, Users } from 'lucide-react';
-import { classSchema, subjectSchema } from '@portal/shared';
+import { classSchema, subjectSchema, type ClassMasteryRow } from '@portal/shared';
 import {
   Badge,
   Button,
@@ -280,9 +280,16 @@ interface AssessmentRow { id: string; title: string; subject?: string; className
 interface StudentRow { studentId: string; fullName: string; username?: string; assigned: number; completed: number; overdue: number; average: number | null; needsAttention: boolean; reason?: string }
 
 export function ReportsPage() {
-  const [tab, setTab] = useState<'assessments' | 'students'>('assessments');
+  const [tab, setTab] = useState<'assessments' | 'students' | 'mastery'>('assessments');
   const a = useQuery({ queryKey: ['institution', 'reports', 'assessments'], queryFn: () => api.get<{ items: AssessmentRow[] }>('/institution/reports/assessments'), enabled: tab === 'assessments' });
   const s = useQuery({ queryKey: ['institution', 'reports', 'students'], queryFn: () => api.get<{ items: StudentRow[] }>('/institution/reports/students'), enabled: tab === 'students' });
+  const m = useQuery({ queryKey: ['institution', 'reports', 'mastery'], queryFn: () => api.get<{ items: ClassMasteryRow[] }>('/institution/reports/mastery'), enabled: tab === 'mastery' });
+  const mCols: Column<ClassMasteryRow>[] = [
+    { key: 't', header: 'Topic', cell: (r) => <div><p className="font-medium">{r.topic}</p><p className="text-[12.5px] text-ink-muted">{r.subjectName}</p></div> },
+    { key: 'm', header: 'Average mastery', cell: (r) => <span className="tabular-nums">{pct(r.averageMastery)}</span> },
+    { key: 's', header: 'Students assessed', cell: (r) => <span className="tabular-nums">{r.students}</span> },
+    { key: 'w', header: 'Below threshold', cell: (r) => <span className={r.weakStudents ? 'tabular-nums text-danger' : 'tabular-nums'}>{r.weakStudents}</span> },
+  ];
   const [exporting, setExporting] = useState(false);
   const exportCsv = async () => {
     setExporting(true);
@@ -308,20 +315,22 @@ export function ReportsPage() {
     { key: 'avg', header: 'Average', cell: (r) => <span className="tabular-nums">{pct(r.average)}</span> },
     { key: 'flag', header: 'Attention', hideOnMobile: true, cell: (r) => r.needsAttention ? <Badge tone="warning">{r.reason}</Badge> : <span className="text-ink-muted">—</span> },
   ];
-  const active = tab === 'assessments' ? a : s;
+  const active = tab === 'assessments' ? a : tab === 'students' ? s : m;
   return (
     <>
       <PageHeader title="Reports" description="Assessment completion and student performance across your institution." actions={<Button variant="secondary" icon={Download} loading={exporting} onClick={exportCsv}>Export CSV</Button>} />
       <div role="tablist" className="mb-4 inline-flex rounded-lg border border-line bg-white p-1">
-        {(['assessments', 'students'] as const).map((t) => (
+        {(['assessments', 'students', 'mastery'] as const).map((t) => (
           <button key={t} role="tab" aria-selected={tab === t} onClick={() => setTab(t)} className={`rounded-md px-4 py-1.5 text-[14px] font-medium ${tab === t ? 'bg-forest text-white' : 'text-ink-soft hover:text-forest'}`}>
-            {t === 'assessments' ? 'Assessments' : 'Students'}
+            {t === 'assessments' ? 'Assessments' : t === 'students' ? 'Students' : 'Topic mastery'}
           </button>
         ))}
       </div>
       <section className="surface overflow-hidden">
         {tab === 'assessments' ? (
           <DataTable columns={aCols} rows={a.data?.items} loading={a.isLoading} error={a.error ? errorMessage(a.error) : null} rowKey={(r) => r.id} empty={<EmptyState icon={ClipboardList} title="No assessments assigned yet" />} />
+        ) : tab === 'mastery' ? (
+          <DataTable columns={mCols} rows={m.data?.items} loading={m.isLoading} error={m.error ? errorMessage(m.error) : null} rowKey={(r) => `${r.subjectName}:${r.topic}`} empty={<EmptyState icon={Target} title="No graded work yet" description="Academic mastery appears once students submit assigned quizzes. XP never affects it." />} />
         ) : (
           <DataTable columns={sCols} rows={s.data?.items} loading={s.isLoading} error={s.error ? errorMessage(s.error) : null} rowKey={(r) => r.studentId} empty={<EmptyState icon={GraduationCap} title="No assigned students yet" description="Students appear once they have quizzes assigned." />} />
         )}

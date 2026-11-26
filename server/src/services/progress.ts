@@ -1,5 +1,6 @@
 import type { Types } from 'mongoose';
 import { QuizAssignment, QuizAttempt } from '../models/Quiz';
+import { masteryFor, weakTopicsOf } from './learning/mastery';
 
 /**
  * A single student's learning progress: timeline, subject/topic accuracy, completion and
@@ -7,9 +8,11 @@ import { QuizAssignment, QuizAttempt } from '../models/Quiz';
  */
 export async function studentProgress(institutionId: Types.ObjectId, studentId: Types.ObjectId) {
   const now = new Date();
-  const [attempts, assignments] = await Promise.all([
+  const [attempts, assignments, mastery] = await Promise.all([
     QuizAttempt.find({ institutionId, studentId, status: 'submitted' }).sort({ submittedAt: 1 }).populate('assignmentId', 'title').lean(),
     QuizAssignment.find({ institutionId, studentIds: studentId, startAt: { $lte: now } }).select('title dueAt closedAt').lean(),
+    // Academic mastery (ConceptMastery) is the single source of weak topics.
+    masteryFor(institutionId, studentId),
   ]);
 
   const timeline = attempts.map((a) => ({
@@ -67,6 +70,7 @@ export async function studentProgress(institutionId: Types.ObjectId, studentId: 
     completion: { assigned: assignments.length, completed, overdue, pending: assignments.length - completed - overdue },
     improvement,
     average: attempts.length ? attempts.reduce((s, a) => s + a.percentage, 0) / attempts.length : null,
-    revisionTopics: topics.filter((t) => t.total >= 2 && t.accuracy < 60).slice(0, 5).map((t) => t.name),
+    mastery,
+    revisionTopics: [...new Set(weakTopicsOf(mastery).map((t) => t.topic))],
   };
 }

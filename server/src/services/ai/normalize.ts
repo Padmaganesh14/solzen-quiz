@@ -3,7 +3,8 @@ import type { GenerationRequest } from '@portal/shared';
 import { canonicalJson, sha256 } from '../../lib/crypto';
 
 /** Bump when the prompt or output post-processing changes in a way that affects questions. */
-export const PROMPT_VERSION = 'mcq-v1';
+/** mcq-v2: adds a misconceptionTag per wrong option. */
+export const PROMPT_VERSION = 'mcq-v2';
 
 /** Upper bound on source characters sent to the model (~6k tokens). */
 export const SOURCE_CHAR_BUDGET = 24_000;
