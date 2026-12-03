@@ -10,6 +10,8 @@ const schema = z
   .object({
     NODE_ENV: z.enum(['development', 'test', 'production']).default('development'),
     PORT: z.coerce.number().int().default(4000),
+    /** Interface to bind. 0.0.0.0 accepts connections from the hosting platform's router. */
+    HOST: z.string().default('0.0.0.0'),
     CORS_ORIGINS: z.string().default('http://localhost:5173'),
     APP_URL: z.string().url().default('http://localhost:5173'),
     MONGODB_URI: z.string().optional(),
@@ -47,6 +49,10 @@ const schema = z
     if (v.STORAGE_DRIVER === 'local') ctx.addIssue({ code: 'custom', path: ['STORAGE_DRIVER'], message: 'local storage is not allowed in production' });
     if (!v.COOKIE_SECURE) ctx.addIssue({ code: 'custom', path: ['COOKIE_SECURE'], message: 'COOKIE_SECURE must be true in production' });
     if (!v.MONGODB_URI) ctx.addIssue({ code: 'custom', path: ['MONGODB_URI'], message: 'MONGODB_URI is required' });
+    // The defaults point at localhost; production must name the deployed frontend explicitly.
+    if (!process.env.CORS_ORIGINS?.trim()) ctx.addIssue({ code: 'custom', path: ['CORS_ORIGINS'], message: 'CORS_ORIGINS must list the frontend origin(s) in production' });
+    if (v.CORS_ORIGINS.split(',').some((o) => o.trim() === '*')) ctx.addIssue({ code: 'custom', path: ['CORS_ORIGINS'], message: 'a wildcard origin is not allowed in production' });
+    if (!process.env.APP_URL?.trim()) ctx.addIssue({ code: 'custom', path: ['APP_URL'], message: 'APP_URL must be the public frontend URL in production' });
   });
 
 const parsed = schema.safeParse(process.env);

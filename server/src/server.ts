@@ -21,16 +21,19 @@ async function main() {
   sweep();
   const sweeper = setInterval(sweep, 60_000);
   sweeper.unref();
-  const server = createApp().listen(env.PORT, () => logger.info(`API listening on :${env.PORT}`));
+  const server = createApp().listen(env.PORT, env.HOST, () => logger.info(`API listening on ${env.HOST}:${env.PORT}`));
   const shutdown = async () => {
     clearInterval(sweeper);
-    server.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
     await disconnectDb();
     process.exit(0);
   };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
 }
+
+// Log instead of crashing silently on a stray rejected promise; the process keeps serving.
+process.on('unhandledRejection', (err) => logger.error({ err }, 'unhandled promise rejection'));
 
 main().catch((err) => {
   logger.fatal({ err }, 'Failed to start');

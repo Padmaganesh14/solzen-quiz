@@ -19,6 +19,12 @@ export async function connectDb(uri: string) {
   // Ensure unique indexes exist before serving traffic; correctness (dedupe, locks) depends on them.
   await Promise.all(Object.values(mongoose.models).map((m) => m.init()));
   logger.info('MongoDB connected');
+  // After the first connection the driver reconnects on its own; record outages so they show in the host's logs.
+  if (!mongoose.connection.listenerCount('reconnected')) {
+    mongoose.connection.on('disconnected', () => logger.warn('MongoDB disconnected; the driver will retry'));
+    mongoose.connection.on('reconnected', () => logger.info('MongoDB reconnected'));
+    mongoose.connection.on('error', (err) => logger.error({ err }, 'MongoDB connection error'));
+  }
 }
 
 export async function disconnectDb() {

@@ -11,3 +11,21 @@ uploads-test/
 *.tsbuildinfo
 .vercel/
 uploads/
+
+# Build outputs
+build/
+out/
+.vite/
+
+# Logs
+logs/
+npm-debug.log*
+
+# Temporary and local artifacts
+tmp/
+temp/
+*.tmp
+.cache/
+.DS_Store
+Thumbs.db
+.idea/
