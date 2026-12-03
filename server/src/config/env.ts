@@ -32,8 +32,8 @@ const schema = z
       .string()
       .optional()
       .transform((v) => v === undefined || v === '' || v === 'true' || v === '1'),
-    /** local: instance disk (development); mongodb: GridFS in the app database; s3: any S3-compatible store. */
-    STORAGE_DRIVER: z.enum(['local', 'mongodb', 's3']).default('local'),
+    /** mongodb (default): GridFS in the app database; local: instance disk (development); s3: any S3-compatible store. */
+    STORAGE_DRIVER: z.enum(['local', 'mongodb', 's3']).default('mongodb'),
     LOCAL_STORAGE_DIR: z.string().default('uploads'),
     S3_BUCKET: z.string().optional(),
     S3_REGION: z.string().default('auto'),

@@ -28,7 +28,7 @@ Either apply the `render.yaml` Blueprint at the repository root (Render → *New
 | `GEMINI_API_KEY`, `GEMINI_MODEL` | when `AI_PROVIDER=gemini` |
 | `OPENAI_API_KEY`, `OPENAI_MODEL` | when `AI_PROVIDER=openai`, see docs/openai.md |
 | `GOOGLE_CLIENT_ID` | optional, see docs/google-oauth.md |
-| `STORAGE_DRIVER` | `mongodb` |
+| `STORAGE_DRIVER` | `mongodb` (the default when unset) |
 | `SMTP_URL`, `MAIL_FROM` | optional, e.g. `smtps://user:pass@smtp.example.com:465` |
 
 The server refuses to start in production with mock AI, a missing `GEMINI_API_KEY` when `AI_PROVIDER=gemini`, local storage, insecure cookies, a missing database URI, or missing/wildcard `CORS_ORIGINS` / `APP_URL`.
