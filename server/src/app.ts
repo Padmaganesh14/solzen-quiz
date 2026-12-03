@@ -41,6 +41,8 @@ export function createApp() {
   app.use(sanitize);
 
   app.get('/health', (_req, res) => res.json({ status: 'ok' }));
+  // This is an API-only service; the root answers so a visit to the bare URL doesn't look like an outage.
+  app.get('/', (_req, res) => res.json({ service: 'Solzen API', status: 'ok', health: '/health', api: '/api' }));
 
   const api = Router();
   api.use(apiLimiter);
