@@ -2,8 +2,11 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
+import mongoose from 'mongoose';
 import { env } from '../config/env';
-import { serviceUnavailable } from '../lib/errors';
+import { notFound, serviceUnavailable } from '../lib/errors';
+
+const FILE_GONE = 'This file is no longer available on the server. Delete it and upload it again.';
 
 export interface StorageDriver {
   put(key: string, body: Buffer, contentType: string): Promise<void>;
@@ -13,7 +16,10 @@ export interface StorageDriver {
   remove(key: string): Promise<void>;
 }
 
-/** Development-only driver. Files live outside any static directory and are served only through authorised routes. */
+/**
+ * Instance-disk driver for development. Files live outside any static directory and are served only through
+ * authorised routes. Not for production on hosts with an ephemeral filesystem (Render, Heroku): files vanish on restart.
+ */
 class LocalDriver implements StorageDriver {
   private root = path.resolve(env.LOCAL_STORAGE_DIR);
   private file(key: string) {
@@ -29,8 +35,13 @@ class LocalDriver implements StorageDriver {
   async signedUrl() {
     return null;
   }
-  read(key: string) {
-    return fs.readFile(this.file(key));
+  async read(key: string) {
+    try {
+      return await fs.readFile(this.file(key));
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code === 'ENOENT') throw notFound(FILE_GONE);
+      throw err;
+    }
   }
   async remove(key: string) {
     await fs.rm(this.file(key), { force: true });
@@ -64,12 +75,49 @@ class S3Driver implements StorageDriver {
   }
 }
 
+/**
+ * Stores files in the application's own MongoDB database (GridFS bucket `materials`), so uploads persist
+ * across restarts without an external object store. The storage key is the GridFS filename.
+ */
+export class MongoDriver implements StorageDriver {
+  private bucket() {
+    const db = mongoose.connection.db;
+    if (!db) throw serviceUnavailable('File storage is unavailable: the database is not connected');
+    return new mongoose.mongo.GridFSBucket(db, { bucketName: 'materials' });
+  }
+  async put(key: string, body: Buffer, contentType: string) {
+    await this.remove(key); // keys are unique per material; never leave two files under one key
+    await new Promise<void>((resolve, reject) => {
+      const up = this.bucket().openUploadStream(key, { metadata: { contentType } });
+      up.once('error', reject).once('finish', () => resolve());
+      up.end(body);
+    });
+  }
+  async signedUrl() {
+    return null; // streamed through the authorised API route
+  }
+  async read(key: string) {
+    const bucket = this.bucket();
+    const [file] = await bucket.find({ filename: key }).sort({ uploadDate: -1 }).limit(1).toArray();
+    if (!file) throw notFound(FILE_GONE);
+    const chunks: Buffer[] = [];
+    for await (const chunk of bucket.openDownloadStream(file._id)) chunks.push(chunk as Buffer);
+    return Buffer.concat(chunks);
+  }
+  async remove(key: string) {
+    const bucket = this.bucket();
+    const files = await bucket.find({ filename: key }).toArray();
+    await Promise.all(files.map((f) => bucket.delete(f._id)));
+  }
+}
+
 let driver: StorageDriver | null = null;
 export function storage(): StorageDriver {
   if (driver) return driver;
   if (env.STORAGE_DRIVER === 's3') {
     if (!env.S3_BUCKET) throw serviceUnavailable('File storage is not configured (S3_BUCKET missing)');
     driver = new S3Driver(env.S3_BUCKET);
-  } else driver = new LocalDriver();
+  } else if (env.STORAGE_DRIVER === 'mongodb') driver = new MongoDriver();
+  else driver = new LocalDriver();
   return driver;
 }

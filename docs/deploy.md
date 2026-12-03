@@ -1,9 +1,11 @@
-# Deployment: Vercel (frontend) + Render (API) + MongoDB Atlas + S3/R2
+# Deployment: Vercel (frontend) + Render (API) + MongoDB Atlas
 
 The frontend proxies `/api/*` to the API through a Vercel rewrite. Auth cookies are therefore first-party (`SameSite=Lax`) and are not blocked as third-party cookies.
 
-## 1. Object storage
-Create a **private** bucket on AWS S3 or Cloudflare R2 (or another S3-compatible service) and an access key limited to that bucket. Files are served only through short-lived presigned URLs after authorisation.
+## 1. File storage
+Uploaded PDFs are stored in the MongoDB database itself (GridFS bucket `materials`, `STORAGE_DRIVER=mongodb`), so no object store is needed and files survive restarts and redeploys. They are streamed only through authorised API routes. Each PDF (up to 15 MB) counts towards your Atlas storage quota; the free M0 tier has 512 MB in total.
+
+Render's instance disk is wiped on every restart, deploy and free-plan spin-down, which is why `STORAGE_DRIVER=local` is refused in production. An S3-compatible bucket (`STORAGE_DRIVER=s3` with the `S3_*` variables) remains supported but is optional.
 
 ## 2. API on Render
 Either apply the `render.yaml` Blueprint at the repository root (Render → *New* → *Blueprint*), or create a **Web Service** by hand:
@@ -26,12 +28,10 @@ Either apply the `render.yaml` Blueprint at the repository root (Render → *New
 | `GEMINI_API_KEY`, `GEMINI_MODEL` | when `AI_PROVIDER=gemini` |
 | `OPENAI_API_KEY`, `OPENAI_MODEL` | when `AI_PROVIDER=openai`, see docs/openai.md |
 | `GOOGLE_CLIENT_ID` | optional, see docs/google-oauth.md |
-| `STORAGE_DRIVER` | `s3` |
-| `S3_BUCKET`, `S3_REGION`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY` | bucket credentials |
-| `S3_ENDPOINT` | only for R2/MinIO, e.g. `https://<account>.r2.cloudflarestorage.com` |
+| `STORAGE_DRIVER` | `mongodb` |
 | `SMTP_URL`, `MAIL_FROM` | optional, e.g. `smtps://user:pass@smtp.example.com:465` |
 
-The server refuses to start in production with mock AI, local storage, insecure cookies, a missing database URI, or missing/wildcard `CORS_ORIGINS` / `APP_URL`.
+The server refuses to start in production with mock AI, a missing `GEMINI_API_KEY` when `AI_PROVIDER=gemini`, local storage, insecure cookies, a missing database URI, or missing/wildcard `CORS_ORIGINS` / `APP_URL`.
 
 Add Render's outbound IPs to Atlas *Network Access*.
 

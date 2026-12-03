@@ -233,7 +233,7 @@ XP measures **effort and consistency, not ability**. It lives in its own collect
 - [MongoDB Atlas](docs/atlas.md)
 - [Google sign-in](docs/google-oauth.md)
 - [OpenAI, PDF and OCR](docs/openai.md)
-- [Deployment: Vercel + Render + Atlas + S3/R2](docs/deploy.md)
+- [Deployment: Vercel + Render + Atlas](docs/deploy.md)
 
 ## What needs external configuration
 
@@ -244,6 +244,6 @@ These integrations are implemented but only work once you provide credentials:
 | MongoDB Atlas | `MONGODB_URI` | use `npm run dev:memory` locally |
 | OpenAI | `OPENAI_API_KEY`, `OPENAI_MODEL` | generation returns "not configured"; cached sets still work; `AI_PROVIDER=mock` for local demos |
 | Google sign-in | `GOOGLE_CLIENT_ID` | the Google button is hidden |
-| Object storage | `STORAGE_DRIVER=s3`, `S3_*` | local disk storage (development only, refused in production) |
+| File storage | `STORAGE_DRIVER=mongodb` (GridFS in the app database) or `s3` with `S3_*` | local disk storage (development only, refused in production) |
 | Email | `SMTP_URL`, `MAIL_FROM` | invitation and reset links are shown to the admin to share manually and logged in development |
 | OCR for scanned PDFs | none: built in (`tesseract.js`, English data bundled); `OCR_ENABLED=false` turns it off. See docs/openai.md | with OCR off, scanned PDFs are flagged "needs OCR" |

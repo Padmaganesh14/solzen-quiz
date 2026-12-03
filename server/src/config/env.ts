@@ -32,7 +32,8 @@ const schema = z
       .string()
       .optional()
       .transform((v) => v === undefined || v === '' || v === 'true' || v === '1'),
-    STORAGE_DRIVER:z.enum(['local', 's3']).default('local'),
+    /** local: instance disk (development); mongodb: GridFS in the app database; s3: any S3-compatible store. */
+    STORAGE_DRIVER: z.enum(['local', 'mongodb', 's3']).default('local'),
     LOCAL_STORAGE_DIR: z.string().default('uploads'),
     S3_BUCKET: z.string().optional(),
     S3_REGION: z.string().default('auto'),
@@ -46,7 +47,10 @@ const schema = z
   .superRefine((v, ctx) => {
     if (v.NODE_ENV !== 'production') return;
     if (v.AI_PROVIDER === 'mock') ctx.addIssue({ code: 'custom', path: ['AI_PROVIDER'], message: 'mock AI is not allowed in production' });
-    if (v.STORAGE_DRIVER === 'local') ctx.addIssue({ code: 'custom', path: ['STORAGE_DRIVER'], message: 'local storage is not allowed in production' });
+    if (v.AI_PROVIDER === 'gemini' && !v.GEMINI_API_KEY) ctx.addIssue({ code: 'custom', path: ['GEMINI_API_KEY'], message: 'GEMINI_API_KEY is required when AI_PROVIDER=gemini' });
+    // Hosts like Render wipe the instance disk on every restart and deploy, so production needs durable storage.
+    if (v.STORAGE_DRIVER === 'local') ctx.addIssue({ code: 'custom', path: ['STORAGE_DRIVER'], message: 'local storage is not allowed in production (files are lost on restart); use mongodb or s3' });
+    if (v.STORAGE_DRIVER === 's3' && !v.S3_BUCKET) ctx.addIssue({ code: 'custom', path: ['S3_BUCKET'], message: 'S3_BUCKET is required when STORAGE_DRIVER=s3' });
     if (!v.COOKIE_SECURE) ctx.addIssue({ code: 'custom', path: ['COOKIE_SECURE'], message: 'COOKIE_SECURE must be true in production' });
     if (!v.MONGODB_URI) ctx.addIssue({ code: 'custom', path: ['MONGODB_URI'], message: 'MONGODB_URI is required' });
     // The defaults point at localhost; production must name the deployed frontend explicitly.
