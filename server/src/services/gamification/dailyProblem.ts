@@ -4,7 +4,7 @@ import type { DailyProblemView } from '@portal/shared';
 import { GAMIFICATION } from '../../config/gamification';
 import { badRequest, conflict, isDuplicateKeyError, notFound } from '../../lib/errors';
 import { Class, Enrollment, Subject } from '../../models/Academic';
-import { DailyProblem, DailyProblemResponse, type DailyProblemDoc } from '../../models/Gamification';
+import { DailyProblem, DailyProblemResponse, XpEvent, type DailyProblemDoc } from '../../models/Gamification';
 import { Quiz, QuizVersion } from '../../models/Quiz';
 import { lockedVersionIds } from '../learning/pool';
 import { addDays, dayIndex } from './time';
@@ -142,7 +142,13 @@ export async function todaysClassFor(institutionId: Id, studentId: Id, day: stri
 }
 
 /** Student-facing view: the answer and explanation appear only once the student has answered. */
-export function studentView(klass: { _id: Id; name: string }, day: string, dp: DailyProblemDoc | null, response: { selectedOptionId: string; isCorrect: boolean } | null): DailyProblemView {
+/** XP the ledger awarded for one Problem-of-the-Day answer. */
+export async function dailyProblemXp(studentId: Id, responseId: Id) {
+  const [row] = await XpEvent.aggregate<{ xp: number }>([{ $match: { studentId, sourceType: 'daily_problem', sourceId: responseId } }, { $group: { _id: null, xp: { $sum: '$amount' } } }]);
+  return row?.xp ?? 0;
+}
+
+export function studentView(klass: { _id: Id; name: string }, day: string, dp: DailyProblemDoc | null, response: { selectedOptionId: string; isCorrect: boolean } | null, xpEarned?: number): DailyProblemView {
   if (!dp) return { id: null, classId: klass._id.toString(), className: klass.name, day, available: false, answered: false };
   return {
     id: dp._id.toString(),
@@ -157,7 +163,7 @@ export function studentView(klass: { _id: Id; name: string }, day: string, dp: D
     options: dp.options.map((o) => ({ id: o.id, text: o.text })),
     answered: Boolean(response),
     ...(response
-      ? { result: { selectedOptionId: response.selectedOptionId, isCorrect: response.isCorrect, correctOptionId: dp.correctOptionId, explanation: dp.explanation } }
+      ? { result: { selectedOptionId: response.selectedOptionId, isCorrect: response.isCorrect, correctOptionId: dp.correctOptionId, explanation: dp.explanation, ...(xpEarned !== undefined ? { xpEarned } : {}) } }
       : {}),
   };
 }
@@ -168,5 +174,5 @@ export async function studentDailyProblem(institutionId: Id, studentId: Id, day:
   if (!klass) return null;
   const dp = await dailyProblemFor(institutionId, klass, day, true);
   const response = dp ? await DailyProblemResponse.findOne({ studentId, dailyProblemId: dp._id }).lean() : null;
-  return studentView(klass, day, dp, response);
+  return studentView(klass, day, dp, response, response ? await dailyProblemXp(studentId, response._id) : undefined);
 }

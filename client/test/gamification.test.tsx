@@ -10,7 +10,8 @@ const toastSpy = vi.hoisted(() => {
 });
 vi.mock('sonner', () => ({ toast: toastSpy }));
 
-import { LevelCard, showRewards } from '@/features/student/gamification';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { DailyProblemCard, LevelCard, showRewards } from '@/features/student/gamification';
 
 const summary: GamificationSummary = {
   enabled: true,
@@ -72,5 +73,19 @@ describe('student gamification UI', () => {
   it('shows nothing when the server sent no rewards (gamification off)', () => {
     showRewards(null);
     expect(toastSpy.success).not.toHaveBeenCalled();
+  });
+
+  it('after a wrong Problem of the Day answer, shows the correct answer, explanation and XP earned', () => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <DailyProblemCard
+          item={{ id: 'dp1', classId: 'c1', className: 'GRADE 11', day: '2026-12-03', available: true, subjectName: 'C Programming', topic: 'Pointers', difficulty: 'Medium', question: 'What does *p give for int *p = &a?', options: [{ id: 'A', text: 'The address of a' }, { id: 'B', text: 'The value of a' }], answered: true, result: { selectedOptionId: 'A', isCorrect: false, correctOptionId: 'B', explanation: 'Dereferencing reads the value stored at the address.', xpEarned: 5 } }}
+        />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByText('Not quite +5 XP')).toBeTruthy();
+    expect(screen.getByText(/Correct answer: B\. The value of a/)).toBeTruthy();
+    expect(screen.getByText('Dereferencing reads the value stored at the address.')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: 'Submit answer' })).toBeNull();
   });
 });

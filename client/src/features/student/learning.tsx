@@ -398,7 +398,9 @@ export function LearningStrip() {
           <span className="grid h-11 w-11 place-items-center rounded-full bg-forest-50 text-forest"><Lightbulb className="h-5 w-5" aria-hidden /></span>
           <div>
             <p className="text-[13px] text-ink-muted">Due today</p>
-            {due.isLoading ? <Skeleton className="mt-1 h-6 w-24" /> : <p className="text-[20px] font-semibold tabular-nums">{due.data?.total ?? 0} review{due.data?.total === 1 ? '' : 's'}</p>}
+            {due.isLoading ? <Skeleton className="mt-1 h-6 w-24" /> : due.error ? (
+              <p className="text-[13.5px] text-danger">Reviews couldn’t load. <button type="button" className="font-medium underline" onClick={() => void due.refetch()}>Retry</button></p>
+            ) : <p className="text-[20px] font-semibold tabular-nums">{due.data?.total ?? 0} review{due.data?.total === 1 ? '' : 's'}</p>}
           </div>
         </div>
         <Link to="/student/practice"><Button variant={due.data?.total ? 'gold' : 'secondary'}>{due.data?.total ? 'Review now' : 'Practice'}</Button></Link>

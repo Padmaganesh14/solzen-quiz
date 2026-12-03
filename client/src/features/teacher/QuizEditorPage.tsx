@@ -26,19 +26,39 @@ export function AssignModal({ quizId, title, open, onClose }: { quizId: string; 
     queryFn: () => api.get<{ items: Array<{ id: string; fullName: string; username: string; status: string }> }>('/teacher/students', { classId }),
     enabled: Boolean(classId) && mode === 'selected',
   });
-  useEffect(() => { if (open) { setClassId(''); setMode('class'); setSelected([]); } }, [open]);
+  // Classes are set up by the institution, possibly after this page loaded: always fetch fresh ones on open.
+  const refetchLookups = lookups.refetch;
+  useEffect(() => { if (open) { setClassId(''); setMode('class'); setSelected([]); void refetchLookups(); } }, [open, refetchLookups]);
   const assign = useMutation({
-    mutationFn: () => api.post(`/teacher/quizzes/${quizId}/assign`, { classId, studentIds: mode === 'selected' ? selected : undefined, startAt: new Date(startAt).toISOString(), dueAt: new Date(dueAt).toISOString() }),
-    onSuccess: () => { toast.success('Quiz assigned. Students have been notified.'); qc.invalidateQueries({ queryKey: ['teacher'] }); onClose(); },
+    mutationFn: () => api.post<{ id: string; assigned: number; skipped: number }>(`/teacher/quizzes/${quizId}/assign`, { classId, studentIds: mode === 'selected' ? selected : undefined, startAt: new Date(startAt).toISOString(), dueAt: new Date(dueAt).toISOString() }),
+    onSuccess: (r) => {
+      const n = (k: number) => `${k} student${k === 1 ? '' : 's'}`;
+      toast.success(`Quiz assigned to ${n(r.assigned)}. They have been notified.${r.skipped ? ` ${n(r.skipped)} already had it open and ${r.skipped === 1 ? 'was' : 'were'} skipped.` : ''}`);
+      qc.invalidateQueries({ queryKey: ['teacher'] });
+      onClose();
+    },
     onError: (e) => toast.error(errorMessage(e)),
   });
-  const invalid = !classId || (mode === 'selected' && !selected.length) || new Date(dueAt) <= new Date(startAt);
+  const classes = lookups.data?.classes ?? [];
+  const chosen = classes.find((c) => c.id === classId);
+  const noClasses = lookups.isSuccess && classes.length === 0;
+  const invalid = !classId || (mode === 'selected' && !selected.length) || new Date(dueAt) <= new Date(startAt) || chosen?.studentCount === 0;
   return (
     <Modal open={open} onClose={onClose} title="Assign quiz" description={title} footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button loading={assign.isPending} disabled={invalid} onClick={() => assign.mutate()}>Assign</Button></>}>
       <div className="space-y-4">
-        <Select label="Class" value={classId} onChange={(e) => { setClassId(e.target.value); setSelected([]); }}>
-          <option value="">Choose a class</option>
-          {lookups.data?.classes.map((c) => <option key={c.id} value={c.id}>{c.name} ({c.studentCount} students)</option>)}
+        {lookups.isError && (
+          <Notice tone="danger" title="Couldn’t load your classes">
+            {errorMessage(lookups.error)} <button type="button" className="font-medium underline" onClick={() => void lookups.refetch()}>Try again</button>
+          </Notice>
+        )}
+        {noClasses && (
+          <Notice tone="warning" title="You aren’t assigned to any classes yet">
+            Quizzes are assigned to classes. Ask your institution administrator to add you as a teacher of a class (Institution → Classes) and enrol its students, then open this dialog again.
+          </Notice>
+        )}
+        <Select label="Class" value={classId} disabled={!classes.length} onChange={(e) => { setClassId(e.target.value); setSelected([]); }} error={chosen?.studentCount === 0 ? 'This class has no students enrolled yet' : undefined}>
+          <option value="">{lookups.isLoading ? 'Loading classes…' : noClasses ? 'No classes available' : 'Choose a class'}</option>
+          {classes.map((c) => <option key={c.id} value={c.id}>{c.name} ({c.studentCount} student{c.studentCount === 1 ? '' : 's'})</option>)}
         </Select>
         <div className="flex gap-5 text-[14px]">
           <label className="flex items-center gap-2"><input type="radio" className="accent-forest" checked={mode === 'class'} onChange={() => setMode('class')} /> Whole class</label>
@@ -71,8 +91,8 @@ export function QuizEditorPage() {
 
   useEffect(() => {
     if (!quiz) return;
-    const { title, subjectId, subjectName, language, difficulty, marksPerQuestion, negativeMarking, durationMinutes, maxAttempts, immediateFeedback, showCorrectAnswers, displayMode } = quiz;
-    form.reset({ title, subjectId, subjectName, language, difficulty, marksPerQuestion, negativeMarking, durationMinutes, maxAttempts, immediateFeedback, showCorrectAnswers, displayMode });
+    const { title, subjectId, subjectName, language, difficulty, marksPerQuestion, negativeMarking, durationMinutes, maxAttempts, immediateFeedback, showCorrectAnswers, displayMode, passingPercentage, navigationPolicy, requireFullscreen, violationPolicy, violationLimit, recoveryPolicy } = quiz;
+    form.reset({ title, subjectId, subjectName, language, difficulty, marksPerQuestion, negativeMarking, durationMinutes, maxAttempts, immediateFeedback, showCorrectAnswers, displayMode, passingPercentage, navigationPolicy, requireFullscreen, violationPolicy, violationLimit, recoveryPolicy });
     setQuestions(quiz.questions);
     setDirtyQuestions(false);
   }, [quiz, form]);
@@ -168,7 +188,7 @@ export function QuizEditorPage() {
         </div>
         <aside className="space-y-6 xl:sticky xl:top-24 xl:self-start">
           <Card title="Settings">
-            <QuizSettingsFields form={form} lookups={lookups.data} showDifficulty={false} />
+            <QuizSettingsFields form={form} lookups={lookups.data} showDifficulty={false} totalMarks={questions.reduce((s, x) => s + (Number(x.marks) || 0), 0)} />
           </Card>
           {quiz.assignments.length > 0 && (
             <Card title="Assignments">

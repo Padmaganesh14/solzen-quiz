@@ -28,7 +28,8 @@ createRoot(document.getElementById('root')!).render(
     <QueryClientProvider client={queryClient}>
       <AuthProvider>
         <AppRouter />
-        <Toaster position="top-right" richColors closeButton toastOptions={{ style: { fontFamily: 'Inter, system-ui, sans-serif' } }} />
+        {/* Offset below the 64px app header so toasts never cover the profile or notification controls. */}
+        <Toaster position="top-right" offset={76} duration={4000} richColors closeButton toastOptions={{ style: { fontFamily: 'Inter, system-ui, sans-serif' } }} />
       </AuthProvider>
     </QueryClientProvider>
   </StrictMode>,

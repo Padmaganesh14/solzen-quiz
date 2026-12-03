@@ -21,7 +21,7 @@ export type PlatformSettings = z.infer<typeof platformSettingsSchema>;
 
 const DEFAULTS: PlatformSettings = platformSettingsSchema.parse({
   // Illustrative defaults; admins should confirm current list prices for their models.
-  modelPrices: { 'gpt-4o-mini': { input: 0.15, output: 0.6 }, 'gpt-4o': { input: 2.5, output: 10 } },
+  modelPrices: { 'gpt-4o-mini': { input: 0.15, output: 0.6 }, 'gpt-4o': { input: 2.5, output: 10 }, 'gemini-2.5-flash': { input: 0.3, output: 2.5 } },
 });
 
 const KEY = 'platform';

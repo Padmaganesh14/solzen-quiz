@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useController, type UseFormReturn } from 'react-hook-form';
-import { SUGGESTED_SUBJECTS } from '@portal/shared';
+import { SUGGESTED_SUBJECTS, feedbackFlagsOf, feedbackModeOf, type FeedbackMode } from '@portal/shared';
 import { Checkbox, Input, Select } from '@/components/ui';
 import type { QuizSettingsValues, TeacherLookups } from './api';
 
@@ -103,11 +103,78 @@ export function SubjectField({ form, lookups, className }: { form: UseFormReturn
   );
 }
 
+const FEEDBACK_HINT: Record<FeedbackMode, string> = {
+  INSTANT: 'Students check each answer and see the result straight away. Checked answers can’t be changed.',
+  END_OF_QUIZ: 'Correct answers and explanations are revealed after the examination is submitted.',
+  SCORE_ONLY: 'Students see their score and which answers were right or wrong, never the correct options or explanations.',
+};
+
+const DURATION_PRESETS = [10, 15, 20, 30, 45, 60, 90];
+
+/**
+ * Examination duration: common presets or a custom number of minutes. The value is stored as
+ * `durationMinutes` (null = no limit); the server starts the timer when a student enters the
+ * examination and computes the deadline itself.
+ */
+function DurationField({ form }: { form: UseFormReturn<QuizSettingsValues> }) {
+  const { field, fieldState } = useController({ name: 'durationMinutes', control: form.control });
+  const value = field.value ?? null;
+  const [customChosen, setCustomChosen] = useState(false);
+  const custom = customChosen || (value !== null && !DURATION_PRESETS.includes(value));
+  const selectValue = custom ? 'custom' : value === null ? 'none' : String(value);
+  const opts = { shouldDirty: true, shouldValidate: form.formState.isSubmitted } as const;
+  return (
+    <div>
+      <Select
+        label="Duration"
+        id="quiz-duration"
+        hint={value ? `The timer starts when a student enters the examination.` : 'Students can take as long as they like until the due time.'}
+        value={selectValue}
+        onChange={(ev) => {
+          const v = ev.target.value;
+          setCustomChosen(v === 'custom');
+          if (v === 'custom') form.setValue('durationMinutes', value ?? 25, opts);
+          else form.setValue('durationMinutes', v === 'none' ? null : Number(v), opts);
+        }}
+      >
+        <option value="none">No time limit</option>
+        {DURATION_PRESETS.map((m) => <option key={m} value={m}>{m} minutes</option>)}
+        <option value="custom">Custom…</option>
+      </Select>
+      {custom && (
+        <Input
+          className="mt-2"
+          label="Custom duration (minutes)"
+          id="quiz-duration-custom"
+          type="number"
+          min={1}
+          max={600}
+          ref={field.ref}
+          value={value ?? ''}
+          onBlur={field.onBlur}
+          onChange={(ev) => field.onChange(ev.target.value === '' || Number.isNaN(Number(ev.target.value)) ? null : Number(ev.target.value))}
+          error={fieldState.error?.message}
+        />
+      )}
+    </div>
+  );
+}
+
 /** Assessment policy fields shared by the builder and the editor. */
-export function QuizSettingsFields({ form, lookups, showDifficulty = true }: { form: UseFormReturn<QuizSettingsValues>; lookups?: TeacherLookups; showDifficulty?: boolean }) {
-  const { register, formState, watch } = form;
+export function QuizSettingsFields({ form, lookups, showDifficulty = true, totalMarks }: { form: UseFormReturn<QuizSettingsValues>; lookups?: TeacherLookups; showDifficulty?: boolean; totalMarks?: number }) {
+  const { register, formState, watch, setValue } = form;
   const e = formState.errors;
   const immediate = watch('immediateFeedback');
+  // The three feedback modes are stored as the two long-standing flags, so older quizzes keep their behaviour.
+  const mode = feedbackModeOf({ immediateFeedback: immediate, showCorrectAnswers: watch('showCorrectAnswers') });
+  const setMode = (m: FeedbackMode) => {
+    const flags = feedbackFlagsOf(m, true);
+    setValue('immediateFeedback', flags.immediateFeedback, { shouldDirty: true });
+    setValue('showCorrectAnswers', flags.showCorrectAnswers, { shouldDirty: true });
+  };
+  const terminate = watch('violationPolicy') === 'TERMINATE_ATTEMPT';
+  const sequential = watch('navigationPolicy') === 'sequential';
+  const passing = watch('passingPercentage');
   return (
     <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
       <Input label="Quiz title" id="quiz-title" required className="sm:col-span-2 lg:col-span-4" error={e.title?.message} {...register('title')} />
@@ -122,27 +189,57 @@ export function QuizSettingsFields({ form, lookups, showDifficulty = true }: { f
       ) : <div />}
       <Input label="Marks per question" type="number" step="0.25" min={0.25} error={e.marksPerQuestion?.message} {...register('marksPerQuestion', { valueAsNumber: true })} />
       <Input label="Negative marking" hint="Marks deducted per wrong answer (0 = off)" type="number" step="0.25" min={0} error={e.negativeMarking?.message} {...register('negativeMarking', { valueAsNumber: true })} />
-      <Input
-        label="Time limit (minutes)"
-        hint="Leave empty for no limit"
-        type="number"
-        min={1}
-        error={e.durationMinutes?.message}
-        {...register('durationMinutes', { setValueAs: (v) => (v === '' || v === null || Number.isNaN(Number(v)) ? null : Number(v)) })}
-      />
+      <DurationField form={form} />
       <Input label="Maximum attempts" type="number" min={1} max={20} error={e.maxAttempts?.message} {...register('maxAttempts', { valueAsNumber: true })} />
-      <Select label="Question display" className="sm:col-span-2" {...register('displayMode')}>
+      <Select label="Question display" className="sm:col-span-2" disabled={sequential} hint={sequential ? 'Sequential examinations show one question at a time.' : undefined} {...register('displayMode')}>
         <option value="one">One question at a time</option>
         <option value="list">All questions on one page</option>
       </Select>
       <div className="space-y-3 sm:col-span-2 lg:col-span-2">
-        <Checkbox label="Immediate feedback" description="Students check each answer and see the result straight away. Checked answers can’t be changed." {...register('immediateFeedback')} />
-        <Checkbox
-          label="Show correct answers"
-          description={immediate ? 'Reveal the correct option and explanation for wrong answers.' : 'Reveal correct options and explanations after submission.'}
-          {...register('showCorrectAnswers')}
-        />
+        <Select label="Feedback mode" id="quiz-feedback-mode" value={mode} onChange={(ev) => setMode(ev.target.value as FeedbackMode)} hint={FEEDBACK_HINT[mode]}>
+          <option value="INSTANT">Instant: after each checked answer</option>
+          <option value="END_OF_QUIZ">End of quiz: answers after submission</option>
+          <option value="SCORE_ONLY">Score only: never reveal answers</option>
+        </Select>
+        {immediate && <Checkbox label="Show correct answers" description="Reveal the correct option and explanation for wrong answers." {...register('showCorrectAnswers')} />}
       </div>
+
+      <fieldset className="mt-2 grid gap-4 border-t border-line pt-4 sm:col-span-2 sm:grid-cols-2 lg:col-span-4 lg:grid-cols-4">
+        <legend className="sr-only">Examination settings</legend>
+        <div className="sm:col-span-2 lg:col-span-4">
+          <p className="text-[14px] font-semibold">Examination</p>
+          <p className="text-[12.5px] text-ink-muted">
+            {totalMarks !== undefined ? `Total marks: ${totalMarks}. ` : 'Total marks = number of questions × marks per question. '}
+            Times, marks and violations are enforced by the server; browser restrictions are best effort.
+          </p>
+        </div>
+        <Input
+          label="Pass mark (%)"
+          hint={passing === null || passing === undefined ? 'Empty: no pass/fail' : totalMarks ? `${Math.round((passing / 100) * totalMarks * 100) / 100} of ${totalMarks} marks` : 'Percentage of total marks'}
+          type="number"
+          min={0}
+          max={100}
+          step="1"
+          error={e.passingPercentage?.message}
+          {...register('passingPercentage', { setValueAs: (v) => (v === '' || v === null || Number.isNaN(Number(v)) ? null : Number(v)) })}
+        />
+        <Select label="Navigation" {...register('navigationPolicy')}>
+          <option value="free">Free: move between questions</option>
+          <option value="sequential">Sequential: forward only</option>
+        </Select>
+        <Select label="On a violation" {...register('violationPolicy')}>
+          <option value="WARNING_ONLY">Warn and record only</option>
+          <option value="TERMINATE_ATTEMPT">End the attempt at the limit</option>
+        </Select>
+        <Input label="Violations allowed" hint={terminate ? 'The attempt ends when this many are recorded' : 'Used when ending attempts'} type="number" min={1} max={20} disabled={!terminate} error={e.violationLimit?.message} {...register('violationLimit', { valueAsNumber: true })} />
+        <Select label="If the page is reloaded" className="sm:col-span-2" {...register('recoveryPolicy')}>
+          <option value="ALLOW_RESUME">Let the student resume (timer keeps running)</option>
+          <option value="TERMINATE_ON_REFRESH">End the attempt and submit saved answers</option>
+        </Select>
+        <div className="sm:col-span-2 lg:pt-6">
+          <Checkbox label="Require full screen" description="Students are asked to stay in full screen; leaving it counts as a violation." {...register('requireFullscreen')} />
+        </div>
+      </fieldset>
     </div>
   );
 }
@@ -160,4 +257,10 @@ export const DEFAULT_SETTINGS: QuizSettingsValues = {
   immediateFeedback: false,
   showCorrectAnswers: true,
   displayMode: 'one',
+  passingPercentage: 40,
+  navigationPolicy: 'free',
+  requireFullscreen: false,
+  violationPolicy: 'WARNING_ONLY',
+  violationLimit: 3,
+  recoveryPolicy: 'ALLOW_RESUME',
 };

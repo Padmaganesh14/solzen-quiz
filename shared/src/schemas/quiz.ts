@@ -110,6 +110,47 @@ export const generationRequestSchema = z.object({
 });
 export type GenerationRequest = z.infer<typeof generationRequestSchema>;
 
+/* ------------------------------ Examination mode ------------------------------ */
+
+/** Free: jump between questions. Sequential: forward only; earlier answers are frozen on the server. */
+export const NAVIGATION_POLICIES = ['free', 'sequential'] as const;
+/** What a disqualifying browser event does once the violation limit is reached. */
+export const VIOLATION_POLICIES = ['WARNING_ONLY', 'TERMINATE_ATTEMPT'] as const;
+/** Whether a reloaded / reopened examination page may continue the same attempt. */
+export const RECOVERY_POLICIES = ['ALLOW_RESUME', 'TERMINATE_ON_REFRESH'] as const;
+export const VIOLATION_TYPES = ['BACK_NAVIGATION', 'VISIBILITY_HIDDEN', 'FULLSCREEN_EXIT', 'TAB_SWITCH', 'REFRESH', 'NAVIGATION_AWAY'] as const;
+export type NavigationPolicy = (typeof NAVIGATION_POLICIES)[number];
+export type ViolationPolicy = (typeof VIOLATION_POLICIES)[number];
+export type RecoveryPolicy = (typeof RECOVERY_POLICIES)[number];
+export type ViolationType = (typeof VIOLATION_TYPES)[number];
+
+/**
+ * Feedback modes are stored as the two long-standing booleans so existing quizzes keep their
+ * behaviour: INSTANT = immediateFeedback; END_OF_QUIZ = answers revealed after submission;
+ * SCORE_ONLY = score and per-question correctness, never the key or explanations.
+ */
+export const FEEDBACK_MODES = ['INSTANT', 'END_OF_QUIZ', 'SCORE_ONLY'] as const;
+export type FeedbackMode = (typeof FEEDBACK_MODES)[number];
+export function feedbackModeOf(s: { immediateFeedback?: boolean | null; showCorrectAnswers?: boolean | null }): FeedbackMode {
+  if (s.immediateFeedback) return 'INSTANT';
+  return s.showCorrectAnswers === false ? 'SCORE_ONLY' : 'END_OF_QUIZ';
+}
+export function feedbackFlagsOf(mode: FeedbackMode, showCorrectAnswers = true) {
+  if (mode === 'INSTANT') return { immediateFeedback: true, showCorrectAnswers };
+  return { immediateFeedback: false, showCorrectAnswers: mode === 'END_OF_QUIZ' };
+}
+
+/** Examination settings, spread into the quiz settings. Defaults keep older quizzes unrestricted. */
+export const examSettingsShape = {
+  passingPercentage: z.number({ error: 'Enter a pass mark between 0 and 100' }).min(0, 'Pass mark cannot be below 0%').max(100, 'Pass mark can be at most 100%').nullable().default(40),
+  navigationPolicy: z.enum(NAVIGATION_POLICIES).default('free'),
+  requireFullscreen: z.boolean().default(false),
+  violationPolicy: z.enum(VIOLATION_POLICIES).default('WARNING_ONLY'),
+  /** With TERMINATE_ATTEMPT: the attempt ends when this many violations have been recorded. */
+  violationLimit: z.number({ error: 'Enter how many violations end the attempt' }).int('Use a whole number').min(1, 'At least 1').max(20, 'At most 20').default(3),
+  recoveryPolicy: z.enum(RECOVERY_POLICIES).default('ALLOW_RESUME'),
+};
+
 export const quizSettingsSchema = z
   .object({
     title: z.string({ error: 'Enter a quiz title' }).trim().min(2, 'Enter a quiz title (at least 2 characters)').max(160, 'Title must be 160 characters or fewer'),
@@ -124,6 +165,7 @@ export const quizSettingsSchema = z
     immediateFeedback: z.boolean().default(false),
     showCorrectAnswers: z.boolean().default(true),
     displayMode: z.enum(['one', 'list']).default('one'),
+    ...examSettingsShape,
   })
   .refine((s) => s.negativeMarking <= s.marksPerQuestion, {
     path: ['negativeMarking'],
@@ -145,7 +187,61 @@ export const answerSchema = z.object({
   questionId: z.string().min(1).max(64),
   selectedOptionId: z.enum(OPTION_IDS).nullable(),
   lock: z.boolean().optional().default(false),
+  /**
+   * Client save sequence (monotonic per attempt). A save is applied only if its sequence is newer
+   * than the stored one, so a retried, delayed request can never overwrite a later answer.
+   */
+  seq: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
 });
+
+/** Header carrying the per-page examination session key issued by start / resume. */
+export const EXAM_SESSION_HEADER = 'x-exam-session';
+
+/**
+ * Start / resume body. `sessionKey` is a random value the examination page creates once per page
+ * load and keeps in memory; a reload or another tab necessarily presents a different key.
+ */
+export const startAttemptSchema = z.object({
+  acceptInstructions: z.boolean().optional(),
+  sessionKey: z.string().min(16).max(128).regex(/^[\w-]+$/).optional(),
+});
+export const reviewMarkSchema = z.object({ questionId: z.string().min(1).max(64), marked: z.boolean() });
+export const navigateSchema = z.object({ index: z.number().int().min(0).max(1000) });
+export const violationSchema = z.object({
+  type: z.enum(VIOLATION_TYPES),
+  /** Informational only; the server records its own timestamp. */
+  clientAt: z.coerce.date().optional(),
+  detail: z.string().trim().max(200).optional(),
+});
+export type ViolationInput = z.infer<typeof violationSchema>;
+
+/** Responses shared by the server and the client. */
+export const examSessionResponseSchema = z.object({
+  attemptId: z.string(),
+  resumed: z.boolean(),
+  /** Present while the attempt is open; absent when the attempt was closed (e.g. recovery disabled). */
+  sessionKey: z.string().optional(),
+  status: z.enum(['in_progress', 'submitted']),
+  deadlineAt: z.coerce.date(),
+  serverNow: z.coerce.date(),
+  remainingMs: z.number(),
+  terminated: z.boolean().optional(),
+  reason: z.string().optional(),
+});
+export type ExamSessionResponse = z.infer<typeof examSessionResponseSchema>;
+
+export const violationResponseSchema = z.object({
+  recorded: z.boolean(),
+  violationCount: z.number(),
+  violationLimit: z.number(),
+  policy: z.enum(VIOLATION_POLICIES),
+  terminated: z.boolean(),
+  message: z.string(),
+});
+export type ViolationResponse = z.infer<typeof violationResponseSchema>;
+
+export const SUBMISSION_REASONS = ['manual', 'timeout', 'violation', 'recovery_disabled'] as const;
+export type SubmissionReason = (typeof SUBMISSION_REASONS)[number];
 
 export const ASSIGNMENT_STATUSES = ['scheduled', 'published', 'in_progress', 'completed', 'closed'] as const;
 export type AssignmentStatus = (typeof ASSIGNMENT_STATUSES)[number] | 'draft';

@@ -63,8 +63,31 @@ export async function studentProgress(institutionId: Types.ObjectId, studentId: 
     }));
 
   const topics = accuracy(byTopic);
+  // Time actually spent in submitted quizzes (capped at each quiz's deadline) and answer accuracy.
+  const weekAgo = now.getTime() - 7 * 86_400_000;
+  let studySeconds = 0;
+  let studySecondsWeek = 0;
+  const answers = { correct: 0, incorrect: 0, unanswered: 0 };
+  for (const a of attempts) {
+    if (a.startedAt && a.submittedAt) {
+      const end = Math.min(a.submittedAt.getTime(), a.deadlineAt?.getTime() ?? Infinity);
+      const secs = Math.max(0, Math.round((end - a.startedAt.getTime()) / 1000));
+      studySeconds += secs;
+      if (a.submittedAt.getTime() >= weekAgo) studySecondsWeek += secs;
+    }
+    answers.correct += a.correctCount ?? 0;
+    answers.incorrect += a.incorrectCount ?? 0;
+    answers.unanswered += a.unansweredCount ?? 0;
+  }
+  const answered = answers.correct + answers.incorrect;
+
   return {
     timeline,
+    studySeconds,
+    studySecondsWeek,
+    answers,
+    /** Correct ÷ answered (unanswered questions are not counted); null before any answer. */
+    accuracy: answered ? (answers.correct / answered) * 100 : null,
     subjects: accuracy(bySubject),
     topics,
     completion: { assigned: assignments.length, completed, overdue, pending: assignments.length - completed - overdue },

@@ -21,7 +21,10 @@ const schema = z
     GOOGLE_CLIENT_ID: z.string().optional(),
     OPENAI_API_KEY: z.string().optional(),
     OPENAI_MODEL: z.string().default('gpt-4o-mini'),
-    AI_PROVIDER: z.enum(['openai', 'mock']).default('openai'),
+    GEMINI_API_KEY: z.string().optional(),
+    GEMINI_MODEL: z.string().default('gemini-2.5-flash'),
+    /** Which provider generates questions and recommendations. */
+    AI_PROVIDER: z.enum(['openai', 'gemini', 'mock']).default('openai'),
     /** Run Tesseract OCR on uploaded PDFs that have no text layer. On unless set to false/0. */
     OCR_ENABLED: z
       .string()

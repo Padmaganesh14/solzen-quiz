@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import type { Difficulty } from '@portal/shared';
+import type { Difficulty, NavigationPolicy, RecoveryPolicy, ViolationPolicy } from '@portal/shared';
 import { api } from '@/lib/api';
 
 export interface TeacherLookups {
@@ -7,7 +7,7 @@ export interface TeacherLookups {
   /** `mine`: linked to one of the teacher's classes (listed first). */
   subjects: Array<{ id: string; name: string; mine?: boolean }>;
   aiConfigured: boolean;
-  aiProvider: 'openai' | 'mock';
+  aiProvider: 'openai' | 'gemini' | 'mock';
 }
 export const useTeacherLookups = () => useQuery({ queryKey: ['teacher', 'lookups'], queryFn: () => api.get<TeacherLookups>('/teacher/lookups'), staleTime: 60_000 });
 
@@ -37,6 +37,13 @@ export interface QuizSettingsValues {
   immediateFeedback: boolean;
   showCorrectAnswers: boolean;
   displayMode: 'one' | 'list';
+  /* Examination mode */
+  passingPercentage: number | null;
+  navigationPolicy: NavigationPolicy;
+  requireFullscreen: boolean;
+  violationPolicy: ViolationPolicy;
+  violationLimit: number;
+  recoveryPolicy: RecoveryPolicy;
 }
 
 export interface QuizDetail extends QuizSettingsValues {

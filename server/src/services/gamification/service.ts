@@ -469,12 +469,15 @@ export async function summaryFor(institutionId: Id, studentId: Id): Promise<Gami
   }
   await catchUp(institutionId, studentId);
   await ensureMissions(institutionId, studentId, weekStart(today));
-  const [stats, xpToday, dailyProblem, missions] = await Promise.all([
+  const weekFrom = addDays(today, -6);
+  const [stats, xpToday, dailyProblem, missions, weekRows] = await Promise.all([
     StudentStats.findOne({ studentId, institutionId }).lean(),
     XpEvent.aggregate<{ total: number }>([{ $match: { studentId, day: today, reason: { $in: CAPPED_REASONS } } }, { $group: { _id: null, total: { $sum: '$amount' } } }]),
     studentDailyProblem(institutionId, studentId, today),
     StudentMission.find({ studentId, weekStart: weekStart(today) }).sort({ slot: 1 }).lean(),
+    XpEvent.aggregate<{ _id: string; xp: number }>([{ $match: { studentId, day: { $gte: weekFrom, $lte: today } } }, { $group: { _id: '$day', xp: { $sum: '$amount' } } }]),
   ]);
+  const byDay = new Map(weekRows.map((r) => [r._id, r.xp]));
   const badges = await badgeViews(studentId, stats);
   const earned = badges.filter((b) => b.earned).sort((a, b) => (b.earnedAt ?? '').localeCompare(a.earnedAt ?? ''));
   return {
@@ -491,6 +494,10 @@ export async function summaryFor(institutionId: Id, studentId: Id): Promise<Gami
     missions: missions.map(missionView),
     latestBadges: earned.slice(0, 4),
     badgeCounts: { earned: earned.length, total: BADGES.length },
+    weekXp: Array.from({ length: 7 }, (_, i) => {
+      const day = addDays(weekFrom, i);
+      return { day, xp: byDay.get(day) ?? 0 };
+    }),
   };
 }
 

@@ -32,7 +32,7 @@ export function createApp() {
         cb(null, false);
       },
       credentials: true,
-      allowedHeaders: ['Content-Type', 'X-CSRF-Token', 'X-Request-Id', 'Idempotency-Key'],
+      allowedHeaders: ['Content-Type', 'X-CSRF-Token', 'X-Request-Id', 'Idempotency-Key', 'X-Exam-Session'],
       methods: ['GET', 'POST', 'PATCH', 'PUT', 'DELETE'],
     }),
   );

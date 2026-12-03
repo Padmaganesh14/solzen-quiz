@@ -1,3 +1,4 @@
+import clsx from 'clsx';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -444,7 +445,8 @@ interface AnalyticsOverview {
 interface AssignmentAnalytics {
   assignment: { id: string; title: string; className?: string; dueAt: string; version: number; totalMarks: number; questionCount: number };
   stats: { assigned: number; completed: number; average: number | null; highest: number | null; lowest: number | null };
-  students: Array<{ studentId: string; fullName: string; attempts: number; best: number | null; score?: number; maxScore: number; lastSubmittedAt?: string; status: string }>;
+  students: Array<{ studentId: string; fullName: string; attempts: number; best: number | null; score?: number; maxScore: number; lastSubmittedAt?: string; status: string; passed?: boolean | null; violations?: number; terminated?: boolean }>;
+  integrity?: Array<{ attemptId: string; fullName?: string; attemptNumber: number; violationCount: number; terminated: boolean; terminationReason: string | null; events: Array<{ type: string; at: string; counted: boolean; detail?: string }> }>;
   questions: Array<{ qid: string; number: number; question: string; topic: string; responses: number; correctRate: number | null; commonWrongOption: { id: string; text?: string; count: number } | null }>;
   frequentlyMissed: AssignmentAnalytics['questions'];
   topics: Array<{ name: string; accuracy: number; correct: number; total: number }>;
@@ -515,11 +517,33 @@ export function TeacherAnalyticsPage() {
                     { key: 'n', header: 'Student', cell: (s) => <span className="font-medium">{s.fullName}</span> },
                     { key: 's', header: 'Status', cell: (s) => <Badge tone={STUDENT_STATUS[s.status]}>{s.status.replace('_', ' ')}</Badge> },
                     { key: 'm', header: 'Best score', cell: (s) => <span className="tabular-nums">{s.best === null ? '—' : `${s.score}/${s.maxScore} (${s.best.toFixed(0)}%)`}</span> },
+                    { key: 'p', header: 'Result', hideOnMobile: true, cell: (s) => (s.passed === null || s.passed === undefined ? '—' : <Badge tone={s.passed ? 'success' : 'danger'}>{s.passed ? 'Passed' : 'Not passed'}</Badge>) },
+                    { key: 'v', header: 'Violations', hideOnMobile: true, cell: (s) => <span className={clsx('tabular-nums', s.terminated && 'font-semibold text-danger')}>{s.violations ?? 0}{s.terminated ? ' · ended' : ''}</span> },
                     { key: 'a', header: 'Attempts', hideOnMobile: true, cell: (s) => <span className="tabular-nums">{s.attempts}</span> },
                     { key: 'l', header: 'Last submitted', hideOnMobile: true, cell: (s) => (s.lastSubmittedAt ? formatDateTime(s.lastSubmittedAt) : '—') },
                   ]}
                 />
               </section>
+              {Boolean(d.integrity?.length) && (
+                <Card title="Examination integrity" description="Browser events recorded during attempts, timestamped by the server. Uncounted events are logged only.">
+                  <ul className="divide-y divide-line text-[14px]">
+                    {d.integrity!.map((x) => (
+                      <li key={x.attemptId} className="py-3">
+                        <p className="flex flex-wrap items-center gap-2">
+                          <span className="font-medium">{x.fullName ?? 'Student'} · attempt {x.attemptNumber}</span>
+                          <Badge tone={x.terminated ? 'danger' : 'warning'}>{x.terminated ? 'Ended by policy' : `${x.violationCount} violation${x.violationCount === 1 ? '' : 's'}`}</Badge>
+                        </p>
+                        {x.terminationReason && <p className="mt-1 text-[12.5px] text-danger">{x.terminationReason}</p>}
+                        <ul className="mt-1.5 space-y-0.5 text-[12.5px] text-ink-muted">
+                          {x.events.map((ev, i) => (
+                            <li key={i}>{formatDateTime(ev.at)} · {ev.type.replace(/_/g, ' ').toLowerCase()}{ev.counted ? '' : ' (not counted)'}{ev.detail ? ` · ${ev.detail}` : ''}</li>
+                          ))}
+                        </ul>
+                      </li>
+                    ))}
+                  </ul>
+                </Card>
+              )}
               <Card title="Attempt history">
                 {d.history.length ? (
                   <ul className="divide-y divide-line text-[14px]">{d.history.map((h) => <li key={h.id} className="flex justify-between gap-3 py-2"><span>{h.student} · attempt {h.attemptNumber}{h.autoSubmitted && <span className="text-ink-muted"> (time limit)</span>}</span><span className="tabular-nums text-ink-soft">{h.percentage.toFixed(0)}% · {formatDateTime(h.submittedAt)}</span></li>)}</ul>

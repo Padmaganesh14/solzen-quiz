@@ -1,9 +1,11 @@
 import OpenAI from 'openai';
+import { ApiError, GoogleGenAI } from '@google/genai';
 import { zodTextFormat } from 'openai/helpers/zod';
 import { z } from 'zod';
 import { OPTION_IDS, type Difficulty } from '@portal/shared';
 import { env, isProd } from '../../config/env';
 import { AppError, serviceUnavailable } from '../../lib/errors';
+import { logger } from '../../lib/logger';
 import type { TopicPlan } from './normalize';
 
 export interface GenerateParams {
@@ -49,11 +51,28 @@ export interface AdviceResult {
 }
 
 export interface QuizGenerator {
+  /** Provider name shown to teachers and admins (never includes credentials). */
+  readonly provider: AiProvider;
   readonly model: string;
   readonly temperature: number | null;
   readonly configured: boolean;
   generate(params: GenerateParams): Promise<GenerateResult>;
   advise(req: AdviceRequest): Promise<AdviceResult>;
+}
+
+export type AiProvider = 'openai' | 'gemini' | 'mock';
+
+/** Env variable each real provider needs; used in "not configured" messages. */
+export const PROVIDER_KEY_VAR: Record<Exclude<AiProvider, 'mock'>, string> = {
+  openai: 'OPENAI_API_KEY',
+  gemini: 'GEMINI_API_KEY',
+};
+
+/** Maps a provider HTTP status onto the error codes the generation pipeline retries on. */
+function providerError(status: number | undefined): AppError {
+  // Retryable: rate limits, server errors and timeouts/network failures (no status).
+  const retryable = status === 429 || (status !== undefined && status >= 500) || status === undefined;
+  return new AppError(502, retryable ? 'AI_RETRYABLE' : 'AI_FAILED', status === 429 ? 'The AI provider is rate limiting requests' : 'The AI provider request failed', { status });
 }
 
 /* ------------------------------- OpenAI ------------------------------- */
@@ -102,6 +121,7 @@ function buildPrompt(p: GenerateParams) {
 }
 
 class OpenAIGenerator implements QuizGenerator {
+  readonly provider = 'openai' as const;
   readonly model = env.OPENAI_MODEL;
   readonly temperature = 0.4;
   readonly configured = Boolean(env.OPENAI_API_KEY);
@@ -131,10 +151,7 @@ class OpenAIGenerator implements QuizGenerator {
       };
     } catch (err) {
       if (err instanceof AppError) throw err;
-      const status = (err as { status?: number }).status;
-      // Retryable: rate limits, server errors and timeouts.
-      const retryable = status === 429 || (status !== undefined && status >= 500) || status === undefined;
-      throw new AppError(502, retryable ? 'AI_RETRYABLE' : 'AI_FAILED', status === 429 ? 'The AI provider is rate limiting requests' : 'The AI provider request failed', { status });
+      throw providerError((err as { status?: number }).status);
     }
   }
 
@@ -163,6 +180,141 @@ class OpenAIGenerator implements QuizGenerator {
 
 const adviceSchema = z.object({ text: z.string() });
 
+/* ------------------------------- Gemini ------------------------------- */
+
+/** JSON Schema sent to Gemini; the reply is still parsed with the Zod schema before use. */
+function jsonSchemaFor(schema: z.ZodType): Record<string, unknown> {
+  const { $schema: _ignored, ...rest } = z.toJSONSchema(schema) as Record<string, unknown>;
+  return rest;
+}
+const geminiQuizSchema = jsonSchemaFor(outputSchema);
+const geminiAdviceSchema = jsonSchemaFor(adviceSchema);
+
+const BLOCK_REASONS = new Set(['SAFETY', 'RECITATION', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'SPII', 'IMAGE_SAFETY']);
+
+/**
+ * Turns a Gemini SDK / network failure into an error a teacher can act on, and logs the provider's
+ * own message for administrators (with the API key redacted, in case it is ever echoed).
+ * AI_RETRYABLE errors are retried by the generation pipeline; the others fail immediately.
+ */
+export function geminiError(err: unknown): AppError {
+  const status = err instanceof ApiError ? err.status : (err as { status?: number })?.status;
+  const raw = String((err as Error)?.message ?? err ?? '');
+  const reason = (env.GEMINI_API_KEY ? raw.split(env.GEMINI_API_KEY).join('[redacted]') : raw).slice(0, 300);
+  const text = reason.toLowerCase();
+  let out: AppError;
+  if (status === 401 || status === 403 || (status === 400 && /api.?key/.test(text))) {
+    out = new AppError(503, 'AI_CONFIG', 'The AI service rejected the server’s credentials. Ask your administrator to check the Gemini API key.');
+  } else if (status === 404) {
+    out = new AppError(503, 'AI_CONFIG', 'The configured AI model is not available. Ask your administrator to check GEMINI_MODEL.');
+  } else if (status === 429) {
+    out = new AppError(502, 'AI_RETRYABLE', 'The AI provider’s rate limit or usage quota was reached. Wait a minute and try again; if it keeps happening, ask your administrator to check the Gemini quota.');
+  } else if (status !== undefined && status >= 500) {
+    out = new AppError(502, 'AI_RETRYABLE', 'The AI provider is temporarily unavailable. Please try again shortly.');
+  } else if (status !== undefined) {
+    out = new AppError(502, 'AI_FAILED', 'The AI provider rejected the request. Try fewer questions or shorter instructions.');
+  } else if ((err as Error)?.name === 'AbortError' || /time.?out|timed out|abort/.test(text)) {
+    out = new AppError(504, 'AI_RETRYABLE', 'The AI provider took too long to respond. Please try again.');
+  } else {
+    out = new AppError(502, 'AI_RETRYABLE', 'Could not reach the AI provider. Please try again.');
+  }
+  logger.warn({ provider: 'gemini', status, code: out.code, reason }, 'gemini request failed');
+  return out;
+}
+
+/**
+ * Google Gemini via the official @google/genai SDK, with JSON-schema structured output.
+ * SDK retries are off: the generation pipeline already retries, so each attempt is logged once.
+ */
+export class GeminiGenerator implements QuizGenerator {
+  readonly provider = 'gemini' as const;
+  readonly model = env.GEMINI_MODEL;
+  readonly temperature = 0.4;
+  readonly configured = Boolean(env.GEMINI_API_KEY);
+  private client: GoogleGenAI | null = null;
+
+  private getClient(): GoogleGenAI {
+    if (!env.GEMINI_API_KEY) throw serviceUnavailable(`AI is not configured. Ask your administrator to set ${PROVIDER_KEY_VAR.gemini}.`);
+    this.client ??= new GoogleGenAI({ apiKey: env.GEMINI_API_KEY, httpOptions: { retryOptions: { attempts: 1 } } });
+    return this.client;
+  }
+
+  private async call(system: string, user: string, schema: Record<string, unknown>, temperature: number, timeoutMs: number) {
+    const client = this.getClient();
+    let res;
+    try {
+      res = await client.models.generateContent({
+      model: this.model,
+      contents: user,
+      config: {
+        systemInstruction: system,
+        temperature,
+        responseMimeType: 'application/json',
+        responseJsonSchema: schema,
+        httpOptions: { timeout: timeoutMs },
+      },
+    });
+    } catch (err) {
+      throw geminiError(err);
+    }
+    // A blocked or cut-off answer fails the same way every time, so it is reported instead of retried.
+    const blocked = res.promptFeedback?.blockReason;
+    const finish = res.candidates?.[0]?.finishReason;
+    if (blocked || (finish && BLOCK_REASONS.has(String(finish)))) {
+      logger.warn({ provider: 'gemini', blockReason: blocked, finishReason: finish }, 'gemini response blocked');
+      throw new AppError(422, 'AI_BLOCKED', 'The AI provider declined this request (content safety filter). Rephrase the topic or instructions and try again.');
+    }
+    if (finish === 'MAX_TOKENS') {
+      logger.warn({ provider: 'gemini', finishReason: finish }, 'gemini response truncated');
+      throw new AppError(422, 'AI_TRUNCATED', 'The AI response was cut off because the request was too large. Generate fewer questions at a time, or select fewer PDF pages.');
+    }
+    const usage = res.usageMetadata;
+    let json: unknown;
+    try {
+      json = JSON.parse(res.text ?? '');
+    } catch {
+      // Occasionally malformed JSON: worth another try.
+      logger.warn({ provider: 'gemini', finishReason: finish, chars: res.text?.length ?? 0 }, 'gemini returned malformed JSON');
+      throw new AppError(502, 'AI_RETRYABLE', 'The AI model returned malformed output. Please try again.');
+    }
+    return {
+      json,
+      model: res.modelVersion ?? this.model,
+      inputTokens: usage?.promptTokenCount ?? 0,
+      // Thinking tokens are billed as output.
+      outputTokens: (usage?.candidatesTokenCount ?? 0) + (usage?.thoughtsTokenCount ?? 0),
+    };
+  }
+
+  async generate(p: GenerateParams): Promise<GenerateResult> {
+    const { system, user } = buildPrompt(p);
+    try {
+      const out = await this.call(system, user, geminiQuizSchema, this.temperature, 120_000);
+      const parsed = outputSchema.safeParse(out.json);
+      if (!parsed.success) {
+        logger.warn({ provider: 'gemini', issue: parsed.error.issues[0]?.message, path: parsed.error.issues[0]?.path?.join('.') }, 'gemini output did not match the quiz schema');
+        throw new AppError(502, 'AI_RETRYABLE', 'The AI model returned questions in an unexpected shape. Please try again.');
+      }
+      return { questions: parsed.data.questions, model: out.model, inputTokens: out.inputTokens, outputTokens: out.outputTokens };
+    } catch (err) {
+      if (err instanceof AppError) throw err;
+      throw geminiError(err);
+    }
+  }
+
+  async advise(req: AdviceRequest): Promise<AdviceResult> {
+    try {
+      const out = await this.call(req.system, req.user, geminiAdviceSchema, 0.3, 60_000);
+      const text = adviceSchema.safeParse(out.json).data?.text?.trim();
+      if (!text) throw new AppError(502, 'AI_EMPTY', 'The AI model returned no text');
+      return { text, model: out.model, inputTokens: out.inputTokens, outputTokens: out.outputTokens };
+    } catch (err) {
+      if (err instanceof AppError) throw err;
+      throw new AppError(502, 'AI_FAILED', 'The AI provider request failed');
+    }
+  }
+}
+
 /* -------------------------------- Mock -------------------------------- */
 
 /**
@@ -170,6 +322,7 @@ const adviceSchema = z.object({ text: z.string() });
  * Questions are visibly marked "[Demo]". Refused in production by env validation.
  */
 export class MockGenerator implements QuizGenerator {
+  readonly provider = 'mock' as const;
   readonly model = 'mock-generator';
   readonly temperature = null;
   readonly configured = true;
@@ -225,8 +378,25 @@ export class MockGenerator implements QuizGenerator {
 
 let instance: QuizGenerator | null = null;
 export function generator(): QuizGenerator {
-  if (!instance) instance = env.AI_PROVIDER === 'mock' && !isProd ? new MockGenerator() : new OpenAIGenerator();
+  if (!instance) {
+    // To add a provider (e.g. Claude): implement QuizGenerator, add it here and to AI_PROVIDER in config/env.ts.
+    switch (env.AI_PROVIDER) {
+      case 'gemini':
+        instance = new GeminiGenerator();
+        break;
+      case 'mock':
+        instance = isProd ? new OpenAIGenerator() : new MockGenerator();
+        break;
+      default:
+        instance = new OpenAIGenerator();
+    }
+  }
   return instance;
+}
+/** Message shown when the active provider has no API key. */
+export function notConfiguredMessage(): string {
+  const p = generator().provider;
+  return p === 'mock' ? 'AI question generation is not configured.' : `AI question generation is not configured. Ask your administrator to set ${PROVIDER_KEY_VAR[p]}.`;
 }
 /** Test hook. */
 export function setGenerator(g: QuizGenerator | null) {

@@ -1,5 +1,5 @@
 import type { Types } from 'mongoose';
-import { forbidden, notFound } from '../../lib/errors';
+import { badRequest, forbidden, notFound } from '../../lib/errors';
 import { Class, Enrollment } from '../../models/Academic';
 
 type Id = Types.ObjectId;
@@ -13,11 +13,15 @@ export async function teacherClassIds(institutionId: Id, teacherId: Id) {
   return (await teacherClasses(institutionId, teacherId)).map((c) => c._id);
 }
 
-/** Throws unless the class belongs to the institution and the teacher teaches it. */
-export async function assertTeachesClass(institutionId: Id, teacherId: Id, classId: Id) {
+/**
+ * Throws unless the class belongs to the institution and the teacher teaches it. Reports may read
+ * archived classes; new work (`requireActive`) can only go to active ones.
+ */
+export async function assertTeachesClass(institutionId: Id, teacherId: Id, classId: Id, opts: { requireActive?: boolean } = {}) {
   const klass = await Class.findOne({ _id: classId, institutionId }).lean();
   if (!klass) throw notFound('Class not found');
   if (!klass.teacherIds.some((t) => t.equals(teacherId))) throw forbidden('You are not assigned to this class');
+  if (opts.requireActive && klass.status !== 'active') throw badRequest('This class is archived');
   return klass;
 }
 

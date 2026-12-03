@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
@@ -77,6 +77,30 @@ function ProgressBar({ value, max, label, tone = 'gold', className }: { value: n
   );
 }
 
+const weekdayFmt = new Intl.DateTimeFormat(undefined, { weekday: 'short', timeZone: 'UTC' });
+
+/** XP earned on each of the last seven days, from the server's XP ledger. */
+function WeekXpChart({ days }: { days: Array<{ day: string; xp: number }> }) {
+  const max = Math.max(1, ...days.map((d) => d.xp));
+  const total = days.reduce((s, d) => s + d.xp, 0);
+  return (
+    <div className="mt-auto pt-4">
+      <div className="mb-2 flex items-baseline justify-between gap-2">
+        <p className="text-[12.5px] font-medium text-ink-soft">Last 7 days</p>
+        <p className="text-[12.5px] text-ink-muted"><span className="font-semibold tabular-nums text-ink">{num(total)}</span> XP</p>
+      </div>
+      <ol className="grid h-[72px] grid-cols-7 items-end gap-1.5" aria-label={`XP per day for the last 7 days: ${days.map((d) => `${weekdayFmt.format(new Date(`${d.day}T00:00:00Z`))} ${d.xp}`).join(', ')}`}>
+        {days.map((d, i) => (
+          <li key={d.day} className="flex h-full flex-col items-center justify-end gap-1" title={`${d.day}: ${d.xp} XP`}>
+            <div className={clsx('w-full max-w-[28px] rounded-t-md', d.xp ? (i === days.length - 1 ? 'bg-gold' : 'bg-forest-500/70') : 'bg-line')} style={{ height: d.xp ? `${Math.max(8, (d.xp / max) * 52)}px` : '3px' }} />
+            <span className={clsx('text-[11px]', i === days.length - 1 ? 'font-semibold text-ink' : 'text-ink-muted')}>{i === days.length - 1 ? 'Today' : weekdayFmt.format(new Date(`${d.day}T00:00:00Z`)).slice(0, 2)}</span>
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
 function StreakFlame({ days, active }: { days: number; active: boolean }) {
   return (
     <div className="flex items-center gap-2">
@@ -92,10 +116,10 @@ function StreakFlame({ days, active }: { days: number; active: boolean }) {
 }
 
 /** The dashboard card from the pitch deck: level, XP bar, streak. */
-export function LevelCard({ g, compact }: { g: GamificationSummary; compact?: boolean }) {
+export function LevelCard({ g, compact, className }: { g: GamificationSummary; compact?: boolean; className?: string }) {
   const { level, streak } = g;
   return (
-    <section aria-label="Your level and streak" className="surface p-5">
+    <section aria-label="Your level and streak" className={clsx('surface flex flex-col p-5', className)}>
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div className="min-w-0 flex-1">
           <p className="eyebrow">SOLZEN XP</p>
@@ -128,6 +152,7 @@ export function LevelCard({ g, compact }: { g: GamificationSummary; compact?: bo
           </span>
         </div>
       )}
+      {!compact && g.weekXp && <WeekXpChart days={g.weekXp} />}
     </section>
   );
 }
@@ -135,6 +160,8 @@ export function LevelCard({ g, compact }: { g: GamificationSummary; compact?: bo
 function DailyProblemItem({ item }: { item: DailyProblemView }) {
   const qc = useQueryClient();
   const [selected, setSelected] = useState<string | null>(null);
+  // Set synchronously on the first click: a fast double click fires before the button re-renders as disabled.
+  const sent = useRef(false);
   const answer = useMutation({
     mutationFn: () => api.post<{ alreadyAnswered: boolean; problem: DailyProblemView; rewards: Rewards | null }>('/student/daily-problem', { dailyProblemId: item.id, selectedOptionId: selected }),
     onSuccess: (res) => {
@@ -144,8 +171,16 @@ function DailyProblemItem({ item }: { item: DailyProblemView }) {
       qc.invalidateQueries({ queryKey: ['student', 'achievements'] });
       qc.invalidateQueries({ queryKey: ['notifications'] });
     },
-    onError: (e) => toast.error(errorMessage(e, 'Your answer could not be saved')),
+    onError: (e) => {
+      sent.current = false; // allow a retry after a failure
+      toast.error(errorMessage(e, 'Your answer could not be saved'));
+    },
   });
+  const submit = () => {
+    if (sent.current || !selected) return;
+    sent.current = true;
+    answer.mutate();
+  };
   if (!item.available) {
     return <EmptyState icon={Lightbulb} title="No problem today" description="Your teachers haven’t published questions for this class yet. Check back tomorrow." />;
   }
@@ -183,14 +218,19 @@ function DailyProblemItem({ item }: { item: DailyProblemView }) {
       </div>
       {result ? (
         <div className="mt-3">
-          <Notice tone={result.isCorrect ? 'success' : 'forest'} title={result.isCorrect ? 'Correct!' : 'Not quite'}>
+          <Notice tone={result.isCorrect ? 'success' : 'forest'} title={`${result.isCorrect ? 'Correct!' : 'Not quite'}${result.xpEarned ? ` +${num(result.xpEarned)} XP` : ''}`}>
+            {!result.isCorrect && (
+              <span className="mb-1 block font-medium text-ink">
+                Correct answer: {result.correctOptionId}. {item.options?.find((o) => o.id === result.correctOptionId)?.text}
+              </span>
+            )}
             {result.explanation}
           </Notice>
         </div>
       ) : (
         <div className="mt-3 flex items-center justify-between gap-3">
           <p className="text-[12.5px] text-ink-muted">One attempt. The answer is revealed after you submit.</p>
-          <Button size="sm" variant="gold" disabled={!selected} loading={answer.isPending} onClick={() => answer.mutate()}>
+          <Button size="sm" variant="gold" disabled={!selected} loading={answer.isPending} onClick={submit}>
             Submit answer
           </Button>
         </div>
@@ -199,9 +239,10 @@ function DailyProblemItem({ item }: { item: DailyProblemView }) {
   );
 }
 
-export function DailyProblemCard({ item }: { item: DailyProblemView | null }) {
+export function DailyProblemCard({ item, className }: { item: DailyProblemView | null; className?: string }) {
   return (
     <Card
+      className={className}
       title={<span className="inline-flex items-center gap-2"><Lightbulb className="h-4 w-4 text-gold-600" aria-hidden /> Problem of the Day</span>}
       action={item ? <span className="text-[12.5px] text-ink-muted">{item.className}</span> : null}
     >
@@ -274,22 +315,34 @@ export function GamificationStrip() {
   }
   if (g.error) return <ErrorState message={errorMessage(g.error)} onRetry={() => g.refetch()} />;
   if (!g.data?.enabled) return null;
+  const { latestBadges, badgeCounts } = g.data;
   return (
-    <section aria-label="SOLZEN XP" className="grid items-start gap-4 lg:grid-cols-2 [&>*]:min-w-0">
-      <div className="space-y-4">
-        <LevelCard g={g.data} />
-        {g.data.latestBadges.length > 0 && (
-          <div className="surface flex flex-wrap items-center gap-2 px-5 py-3">
-            <span className="text-[13px] text-ink-muted">Latest badges</span>
-            {g.data.latestBadges.map((b) => {
-              const Icon = badgeIcon(b.icon);
-              return <Badge key={b.key} tone="gold"><Icon className="h-3.5 w-3.5" aria-hidden /> {b.name}</Badge>;
-            })}
-            <Link to="/student/achievements" className="ml-auto text-[13px] font-medium text-forest hover:underline">All achievements</Link>
-          </div>
-        )}
+    // Both columns stretch to the same height, so the XP card lines up with the Problem of the Day.
+    <section aria-label="SOLZEN XP" className="grid items-stretch gap-4 lg:grid-cols-2 [&>*]:min-w-0">
+      <div className="flex min-w-0 flex-col gap-4">
+        <LevelCard g={g.data} className="flex-1" />
+        <div className="surface flex min-w-0 items-center gap-3 px-5 py-3">
+          <span className="shrink-0 text-[13px] text-ink-muted">
+            <span className="font-semibold tabular-nums text-ink">{badgeCounts.earned}</span> of {badgeCounts.total} badges
+          </span>
+          {latestBadges.length > 0 ? (
+            <div className="flex min-w-0 flex-1 gap-1.5 overflow-hidden" aria-label="Latest badges">
+              {latestBadges.slice(0, 3).map((b) => {
+                const Icon = badgeIcon(b.icon);
+                return (
+                  <Badge key={b.key} tone="gold" className="min-w-0 shrink">
+                    <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden /> <span className="truncate">{b.name}</span>
+                  </Badge>
+                );
+              })}
+            </div>
+          ) : (
+            <span className="min-w-0 flex-1 truncate text-[12.5px] text-ink-muted">Complete a quiz to earn your first badge</span>
+          )}
+          <Link to="/student/achievements" className="shrink-0 text-[13px] font-medium text-forest hover:underline">All achievements</Link>
+        </div>
       </div>
-      <DailyProblemCard item={g.data.dailyProblem} />
+      <DailyProblemCard item={g.data.dailyProblem} className="h-full" />
     </section>
   );
 }

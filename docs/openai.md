@@ -28,6 +28,23 @@ AI_PROVIDER=openai
 - *Revision from mistakes* may top up through the same cached pipeline (feature `revision_generation` in `AIUsageLog`, counted against the same quotas). Only subject and topic names are sent.
 - Recommendations (`feature: recommendation`) send only aggregated numbers (topic names, percentages, counts), never names or ids. They are cached per student/class per day and capped per institution per day (`LEARNING.recommendations.dailyAiCallsPerInstitution`), with a rule-based fallback.
 
+## Google Gemini
+
+Gemini is a drop-in alternative to OpenAI behind the same interface (`QuizGenerator` in `server/src/services/ai/generator.ts`). Caching, locking, validation, top-ups, quotas, usage logging and the teacher UI all work unchanged.
+
+```
+AI_PROVIDER=gemini
+GEMINI_API_KEY=...            # from https://aistudio.google.com/apikey (server only)
+GEMINI_MODEL=gemini-2.5-flash # any Gemini model that supports JSON-schema output
+```
+
+- Uses the official `@google/genai` SDK with `responseMimeType: application/json` and a JSON Schema generated from the same Zod schema as OpenAI. The reply is parsed with Zod again, then goes through the usual semantic checks.
+- SDK retries are disabled; the generation pipeline does its own retries, so each attempt is logged once.
+- Thinking tokens are counted as output tokens for cost estimates. Add your model's price under *Admin → Settings* (a `gemini-2.5-flash` default is included for new installs).
+- The model name is part of the cache key, so switching provider or model produces fresh question sets instead of reusing the other provider's.
+
+**Adding another provider (e.g. Claude):** implement `QuizGenerator`, add a case in `generator()`, add the name to `AI_PROVIDER` in `server/src/config/env.ts`, and add its key variable to `PROVIDER_KEY_VAR`.
+
 ### Local development without a key
 `AI_PROVIDER=mock` uses a deterministic offline generator whose questions are marked `[Demo]`. The server refuses this setting when `NODE_ENV=production`.
 

@@ -14,6 +14,12 @@ export interface Progress {
   improvement: Array<{ title: string; first: number; best: number; attempts: number }>;
   average: number | null;
   revisionTopics: string[];
+  /** Seconds spent in submitted quizzes (all time / last 7 days). */
+  studySeconds?: number;
+  studySecondsWeek?: number;
+  answers?: { correct: number; incorrect: number; unanswered: number };
+  /** Correct ÷ answered, in percent. */
+  accuracy?: number | null;
   /** Academic mastery per topic (graded quizzes only). */
   mastery?: MasteryRow[];
 }

@@ -145,7 +145,7 @@ export const dailyProblemViewSchema = z.object({
   answered: z.boolean(),
   /** Only present after the student has answered. */
   result: z
-    .object({ selectedOptionId: z.string(), isCorrect: z.boolean(), correctOptionId: z.string(), explanation: z.string() })
+    .object({ selectedOptionId: z.string(), isCorrect: z.boolean(), correctOptionId: z.string(), explanation: z.string(), /** XP actually awarded for this answer. */ xpEarned: z.number().optional() })
     .optional(),
 });
 export type DailyProblemView = z.infer<typeof dailyProblemViewSchema>;
@@ -168,6 +168,8 @@ export const gamificationSummarySchema = z.object({
   missions: z.array(missionViewSchema),
   latestBadges: z.array(badgeViewSchema),
   badgeCounts: z.object({ earned: z.number(), total: z.number() }),
+  /** XP earned on each of the last seven days (oldest first, ending today), from the XP ledger. */
+  weekXp: z.array(z.object({ day: z.string(), xp: z.number() })).optional(),
 });
 export type GamificationSummary = z.infer<typeof gamificationSummarySchema>;
 

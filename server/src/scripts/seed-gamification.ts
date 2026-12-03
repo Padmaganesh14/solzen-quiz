@@ -32,7 +32,9 @@ export async function seedGamification(institutionId: Types.ObjectId, classId: T
       if (i > 0 && (back + i) % 3 === 0) continue;
       const selected = (back + i) % 4 === 0 ? dp.options.find((o) => o.id !== dp.correctOptionId)!.id : dp.correctOptionId;
       // Mid-morning local time; the demo institutions use Asia/Kolkata.
-      const answeredAt = new Date(`${day}T${String(9 + i).padStart(2, '0')}:30:00+05:30`);
+      const answeredAt = new Date(`${day}T${String(8 + (i % 13)).padStart(2, '0')}:${String((i * 7) % 60).padStart(2, '0')}:00+05:30`);
+      // Never overwrite (or collide with) a real answer the student already gave that day.
+      if (await DailyProblemResponse.exists({ studentId, dailyProblemId: dp._id })) continue;
       const response = await DailyProblemResponse.create({ institutionId, dailyProblemId: dp._id, classId, studentId, day, selectedOptionId: selected, isCorrect: selected === dp.correctOptionId, answeredAt });
       events.push({ at: answeredAt, run: () => onDailyProblemAnswered(response) });
     }

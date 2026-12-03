@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { useMutation, useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { toast } from 'sonner';
 import clsx from 'clsx';
-import { BookText, CheckCircle2, Database, FileText, Layers, Loader2, Plus, Sparkles, Trash2, type LucideIcon } from 'lucide-react';
+import { BookText, CheckCircle2, Database, FileText, Layers, Loader2, Plus, Sparkles, Trash2, Upload, type LucideIcon } from 'lucide-react';
 import { quizSettingsSchema, type GenerationRequest } from '@portal/shared';
 import { Badge, Button, Card, Input, Notice, PageHeader, Select, Textarea } from '@/components/ui';
 import { api, apiRequest, errorMessage } from '@/lib/api';
@@ -13,6 +13,7 @@ import { useTeacherLookups, type GenerationJobView, type Material, type QuizSett
 import { DEFAULT_SETTINGS, QuizSettingsFields } from './QuizSettingsFields';
 
 type Method = 'pdf' | 'topic' | 'topics';
+const isBusy = (m: Pick<Material, 'status'>) => m.status === 'uploaded' || m.status === 'processing';
 /** Settings fields in on-screen order, used to focus the first invalid one. */
 const SETTINGS_ORDER = ['title', 'subjectName', 'language', 'marksPerQuestion', 'negativeMarking', 'durationMinutes', 'maxAttempts'] as const;
 
@@ -67,7 +68,13 @@ function PagePicker({ materialId, selected, onChange }: { materialId: string; se
 export function QuizBuilderPage() {
   const navigate = useNavigate();
   const lookups = useTeacherLookups();
-  const materials = useQuery({ queryKey: ['teacher', 'materials'], queryFn: () => api.get<{ items: Material[] }>('/teacher/materials') });
+  const qc = useQueryClient();
+  const materials = useQuery({
+    queryKey: ['teacher', 'materials'],
+    queryFn: () => api.get<{ items: Material[] }>('/teacher/materials'),
+    // Poll while a PDF is still being read (scanned PDFs continue with OCR in the background).
+    refetchInterval: (q) => (q.state.data?.items.some(isBusy) ? 2000 : false),
+  });
   const [method, setMethod] = useState<Method>('topic');
   const [topic, setTopic] = useState('');
   const [topics, setTopics] = useState([{ name: '', weight: 1 }, { name: '', weight: 1 }]);
@@ -80,6 +87,9 @@ export function QuizBuilderPage() {
   const [jobId, setJobId] = useState<string | null>(null);
   const [sourceError, setSourceError] = useState<string | null>(null);
   const idempotency = useRef<string>(crypto.randomUUID());
+  const fileInput = useRef<HTMLInputElement>(null);
+  /** A PDF uploaded from this page that is still being processed; selected automatically when ready. */
+  const [pendingMaterial, setPendingMaterial] = useState<string | null>(null);
 
   // Focus is handled by `focusFirstInvalid` so the source step (above the settings) is considered too.
   const form = useForm<QuizSettingsValues>({ resolver: zodResolver(quizSettingsSchema) as never, defaultValues: DEFAULT_SETTINGS, shouldFocusError: false });
@@ -88,6 +98,45 @@ export function QuizBuilderPage() {
     if (first) form.setFocus(first);
   };
   const readyMaterials = useMemo(() => materials.data?.items.filter((m) => m.status === 'ready') ?? [], [materials.data]);
+
+  // Upload a PDF without leaving the builder; text is extracted (or OCR'd) by the existing materials service.
+  const uploadPdf = useMutation({
+    mutationFn: (file: File) => {
+      const fd = new FormData();
+      fd.append('file', file);
+      const subject = form.getValues('subjectName');
+      if (subject) fd.append('subjectName', subject);
+      return api.post<{ material: Material }>('/teacher/materials', fd);
+    },
+    onSuccess: ({ material: m }) => {
+      qc.setQueryData<{ items: Material[] }>(['teacher', 'materials'], (old) => ({ items: [m, ...(old?.items ?? []).filter((x) => x.id !== m.id)] }));
+      void qc.invalidateQueries({ queryKey: ['teacher', 'materials'] });
+      setSourceError(null);
+      if (m.status === 'ready') {
+        setMaterialId(m.id);
+        setPages([]);
+        toast.success(`${m.title}: ${m.pageCount} pages ready`);
+      } else if (isBusy(m)) {
+        setPendingMaterial(m.id);
+        toast.info(`${m.title} looks scanned. Reading its pages with OCR…`);
+      } else {
+        setSourceError(m.status === 'needs_ocr' ? 'No text could be extracted from this PDF (it looks scanned, and OCR is turned off on this server).' : (m.error ?? 'This PDF could not be processed.'));
+      }
+    },
+    onError: (e) => setSourceError(errorMessage(e)),
+  });
+  useEffect(() => {
+    if (!pendingMaterial) return;
+    const m = materials.data?.items.find((x) => x.id === pendingMaterial);
+    if (!m || isBusy(m)) return;
+    setPendingMaterial(null);
+    if (m.status === 'ready') {
+      setMaterialId(m.id);
+      setPages([]);
+      toast.success(`${m.title}: ${m.pageCount} pages ready`);
+    } else setSourceError(m.error ?? 'No text could be extracted from this PDF.');
+  }, [materials.data, pendingMaterial]);
+  const pending = pendingMaterial ? materials.data?.items.find((x) => x.id === pendingMaterial) : undefined;
 
   const job = useQuery({
     queryKey: ['teacher', 'job', jobId],
@@ -103,7 +152,7 @@ export function QuizBuilderPage() {
   /** Validates the source step. Returns the source, or the id of the element to focus with an error. */
   const buildSource = (): { source: GenerationRequest['source'] } | { error: string; focusId: string } => {
     if (method === 'pdf') {
-      if (!materialId) return { error: readyMaterials.length ? 'Choose a PDF' : 'Upload and process a PDF first, or pick another source', focusId: 'quiz-source-material' };
+      if (!materialId) return { error: pendingMaterial ? 'Wait until the PDF has been read' : readyMaterials.length ? 'Choose a PDF' : 'Upload a PDF first, or pick another source', focusId: 'quiz-source-material' };
       return { source: { method: 'pdf', materialId, pages: pages.length ? pages : undefined } };
     }
     if (method === 'topic') {
@@ -167,7 +216,7 @@ export function QuizBuilderPage() {
       <PageHeader title="Create a quiz" description="Generate multiple-choice questions from your material or topics, review them, then publish when you’re satisfied." actions={<Link to="/teacher/quizzes"><Button variant="secondary">Cancel</Button></Link>} />
 
       {lookups.data && !lookups.data.aiConfigured && (
-        <div className="mb-5"><Notice tone="warning" title="AI generation isn’t configured">Previously generated (cached) quizzes still work. To generate new questions, the administrator must set an OpenAI API key. You can also write questions manually.</Notice></div>
+        <div className="mb-5"><Notice tone="warning" title="AI generation isn’t configured">Previously generated (cached) quizzes still work. To generate new questions, the administrator must set an API key for the configured AI provider (Gemini or OpenAI). You can also write questions manually.</Notice></div>
       )}
       {lookups.data?.aiProvider === 'mock' && (
         <div className="mb-5"><Notice tone="forest" title="Demo mode">The server is using the offline demo generator. Questions are placeholders marked “[Demo]”.</Notice></div>
@@ -188,16 +237,22 @@ export function QuizBuilderPage() {
             <div className="mt-5 space-y-4">
               {method === 'pdf' && (
                 <>
-                  {readyMaterials.length === 0 ? (
-                    <Notice tone="forest">No processed PDFs yet. <Link to="/teacher/materials" className="font-medium underline">Upload material</Link> first.</Notice>
-                  ) : (
+                  {readyMaterials.length > 0 && (
                     <Select label="Material" id="quiz-source-material" value={materialId} onChange={(e) => { setMaterialId(e.target.value); setPages([]); }}>
                       <option value="">Choose a PDF</option>
                       {readyMaterials.map((m) => <option key={m.id} value={m.id}>{m.title} ({m.pageCount} pages)</option>)}
                     </Select>
                   )}
+                  <div className="flex flex-wrap items-center gap-3">
+                    <input ref={fileInput} type="file" accept="application/pdf,.pdf" className="sr-only" aria-label="PDF file" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) uploadPdf.mutate(f); }} />
+                    <Button id={readyMaterials.length ? undefined : 'quiz-source-material'} variant="secondary" size="sm" icon={Upload} loading={uploadPdf.isPending} onClick={() => fileInput.current?.click()}>
+                      {readyMaterials.length ? 'Upload another PDF' : 'Upload a PDF'}
+                    </Button>
+                    {pending && <span className="flex items-center gap-2 text-[13px] text-ink-muted"><Loader2 className="h-3.5 w-3.5 animate-spin" /> Reading {pending.title}{pending.progress.total ? ` (${pending.progress.done}/${pending.progress.total} pages)` : ''}…</span>}
+                    {!readyMaterials.length && !pending && <span className="text-[12.5px] text-ink-muted">Or manage files in <Link to="/teacher/materials" className="underline">Course materials</Link>.</span>}
+                  </div>
                   {materialId && <PagePicker materialId={materialId} selected={pages} onChange={setPages} />}
-                  <p className="text-[12.5px] text-ink-muted">Only the selected pages are sent for generation, and large selections are sampled to stay within budget.</p>
+                  <p className="text-[12.5px] text-ink-muted">Questions are generated only from the text of the selected pages. Large selections are sampled to stay within budget.</p>
                 </>
               )}
               {method === 'topic' && <Input label="Topic" id="quiz-source-topic" placeholder="e.g. Solving linear equations in one variable" value={topic} onChange={(e) => setTopic(e.target.value)} />}

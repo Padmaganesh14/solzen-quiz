@@ -36,16 +36,29 @@ function readCookie(name: string) {
     ?.slice(name.length + 1);
 }
 
+const UNAVAILABLE = 'The server is unavailable. Please try again shortly.';
+/** The API could not be reached (dev proxy 502/503, gateway errors, network failure). Never means "logged out". */
+const serverUnavailable = () => new ApiError(503, 'SERVER_UNAVAILABLE', UNAVAILABLE);
+
 let csrfPromise: Promise<void> | null = null;
-async function ensureCsrf() {
-  if (readCookie('tp_csrf')) return;
-  csrfPromise ??= fetch('/api/auth/csrf', { credentials: 'include' }).then(() => {
-    csrfPromise = null;
-  });
+/** Makes sure the double-submit CSRF cookie exists; throws instead of sending a request that would fail with 403. */
+async function ensureCsrf(force = false) {
+  if (!force && readCookie('tp_csrf')) return;
+  csrfPromise ??= fetch('/api/auth/csrf', { credentials: 'include' })
+    .then((r) => {
+      if (!r.ok || !readCookie('tp_csrf')) throw serverUnavailable();
+    }, () => {
+      throw serverUnavailable();
+    })
+    .finally(() => {
+      csrfPromise = null;
+    });
   await csrfPromise;
 }
 
-let refreshPromise: Promise<boolean> | null = null;
+/** `unavailable`: the refresh could not reach the server, so the session may still be valid. */
+type RefreshOutcome = 'ok' | 'rejected' | 'unavailable';
+let refreshPromise: Promise<RefreshOutcome> | null = null;
 /** Single-flight refresh so parallel 401s trigger only one rotation. */
 function refreshSession() {
   // The CSRF cookie lasts only for the browser session, so obtain one first (remember-me after a restart).
@@ -57,8 +70,8 @@ function refreshSession() {
         headers: { 'X-CSRF-Token': readCookie('tp_csrf') ?? '' },
       }),
     )
-    .then((r) => r.ok)
-    .catch(() => false)
+    .then((r): RefreshOutcome => (r.ok ? 'ok' : r.status >= 500 ? 'unavailable' : 'rejected'))
+    .catch((): RefreshOutcome => 'unavailable')
     .finally(() => {
       setTimeout(() => (refreshPromise = null), 0);
     });
@@ -103,8 +116,23 @@ export async function apiRequest<T>(path: string, opts: RequestOptions = {}): Pr
       body: opts.body === undefined ? undefined : isForm ? (opts.body as FormData) : JSON.stringify(opts.body),
     });
 
-  let res = await send();
-  if (res.status === 401 && !opts.noRefresh && (await refreshSession())) res = await send();
+  const sendOrUnavailable = () => send().catch((err: unknown) => {
+    if ((err as Error)?.name === 'AbortError') throw err;
+    throw serverUnavailable();
+  });
+
+  let res = await sendOrUnavailable();
+  if (res.status === 401 && !opts.noRefresh) {
+    const outcome = await refreshSession();
+    if (outcome === 'ok') res = await sendOrUnavailable();
+    // Don't report the stale 401: that would sign the user out of a session that is probably still valid.
+    else if (outcome === 'unavailable') throw serverUnavailable();
+  }
+  // The CSRF cookie can be missing or replaced (e.g. cleared cookies, another tab signed in): fetch a fresh one and retry once.
+  if (res.status === 403 && method !== 'GET' && (await res.clone().json().catch(() => null))?.error?.code === 'CSRF') {
+    await ensureCsrf(true);
+    res = await sendOrUnavailable();
+  }
 
   if (res.headers.get('content-type')?.includes('text/csv')) {
     if (!res.ok) throw new ApiError(res.status, 'ERROR', 'Export failed');

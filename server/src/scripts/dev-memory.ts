@@ -6,7 +6,7 @@ import { MongoMemoryReplSet } from 'mongodb-memory-server';
 
 const replSet = await MongoMemoryReplSet.create({ replSet: { count: 1, storageEngine: 'wiredTiger' } });
 process.env.MONGODB_URI = replSet.getUri('tuition_portal');
-process.env.AI_PROVIDER ??= process.env.OPENAI_API_KEY ? 'openai' : 'mock';
+process.env.AI_PROVIDER ??= process.env.GEMINI_API_KEY ? 'gemini' : process.env.OPENAI_API_KEY ? 'openai' : 'mock';
 
 const { connectDb } = await import('../lib/db');
 await connectDb(process.env.MONGODB_URI);

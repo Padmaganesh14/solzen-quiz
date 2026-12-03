@@ -5,11 +5,22 @@ import { toast } from 'sonner';
 import clsx from 'clsx';
 import { BookOpen, CheckCircle2, ClipboardList, Clock, MinusCircle, Trophy, XCircle } from 'lucide-react';
 import { AccuracyList, ChartCard } from '@/components/charts';
-import { Badge, Button, Card, EmptyState, ErrorState, Notice, PageHeader, Skeleton, type Tone } from '@/components/ui';
+import type { FeedbackMode, NavigationPolicy, RecoveryPolicy, ViolationPolicy } from '@portal/shared';
+import { Badge, Button, Card, Checkbox, EmptyState, ErrorState, Notice, PageHeader, Skeleton, type Tone } from '@/components/ui';
 import { api, errorMessage } from '@/lib/api';
 import { formatDateTime } from '@/lib/format';
 import { ProgressView, type Progress } from '@/features/common/ProgressView';
 import { FeedbackPanel, QuizAttempt, type AttemptQuestion } from './QuizAttempt';
+import { enterFullscreen, examApi, exitFullscreen, fullscreenSupported } from './examSession';
+
+const SUBMITTED_HOW: Record<string, string> = { timeout: ' (time limit reached)', violation: ' (ended by examination rules)', recovery_disabled: ' (ended after the page was reopened)' };
+const fmtPct = (p: number) => (Number.isInteger(p) ? p.toFixed(0) : p.toFixed(1));
+function fmtDuration(sec: number) {
+  const h = Math.floor(sec / 3600);
+  const m = Math.floor((sec % 3600) / 60);
+  const r = sec % 60;
+  return h ? `${h} h ${m} min` : m ? `${m} min ${r} s` : `${r} s`;
+}
 
 const STATUS: Record<string, { label: string; tone: Tone }> = {
   available: { label: 'To do', tone: 'gold' },
@@ -65,19 +76,44 @@ export function StudentQuizzesPage() {
 /* ------------------------------ Quiz intro/attempt ------------------------- */
 
 interface QuizInfo {
-  quiz: { id: string; title: string; subjectName?: string; startAt: string; dueAt: string; questionCount: number; totalMarks: number; durationMinutes: number | null; maxAttempts: number; negativeMarking: number; immediateFeedback: boolean; showCorrectAnswers: boolean; status: string; canStart: boolean; openAttemptId?: string };
+  quiz: {
+    id: string; title: string; subjectName?: string; startAt: string; dueAt: string; questionCount: number; totalMarks: number; marksPerQuestion: number; uniformMarks: boolean;
+    durationMinutes: number | null; maxAttempts: number; attemptsUsed: number; negativeMarking: number; immediateFeedback: boolean; showCorrectAnswers: boolean;
+    passingPercentage: number | null; passingMarks: number | null; navigationPolicy: NavigationPolicy; requireFullscreen: boolean; violationPolicy: ViolationPolicy; violationLimit: number; recoveryPolicy: RecoveryPolicy; feedbackMode: FeedbackMode;
+    status: string; canStart: boolean; openAttemptId?: string; openAttemptDeadlineAt?: string;
+  };
   attempts: Array<{ id: string; attemptNumber: number; status: string; percentage: number | null; submittedAt?: string }>;
 }
 
+const FEEDBACK_TEXT: Record<FeedbackMode, string> = {
+  INSTANT: 'Instant feedback: check each answer to see whether it is right. Checked answers can’t be changed.',
+  END_OF_QUIZ: 'Answers and explanations are shown after you submit.',
+  SCORE_ONLY: 'You’ll see your score after you submit. Correct answers and explanations are not shown.',
+};
+
+/** Pre-examination page: every value comes from the published quiz configuration. Nothing starts until the student enters. */
 export function StudentQuizPage() {
   const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const attemptId = params.get('attempt');
+  const [accepted, setAccepted] = useState(false);
   const q = useQuery({ queryKey: ['student', 'quiz', id], queryFn: () => api.get<QuizInfo>(`/student/quizzes/${id}`), enabled: !attemptId });
   const start = useMutation({
-    mutationFn: () => api.post<{ attemptId: string; resumed: boolean }>(`/student/quizzes/${id}/start`),
-    onSuccess: (r) => { if (r.resumed) toast.message('Resuming your saved attempt'); setParams({ attempt: r.attemptId }); },
-    onError: (e) => toast.error(errorMessage(e)),
+    mutationFn: () => examApi.start(id!, accepted),
+    onSuccess: (r) => {
+      if (r.status !== 'in_progress') {
+        exitFullscreen();
+        if (r.terminated) toast.error(r.reason ? `Your examination was ended: ${r.reason}` : 'Your examination was ended.');
+        return navigate(`/student/results/${r.attemptId}`);
+      }
+      if (r.resumed) toast.message('Resuming your examination. The timer kept running.');
+      setParams({ attempt: r.attemptId });
+    },
+    onError: (e) => {
+      exitFullscreen();
+      toast.error(errorMessage(e));
+    },
   });
   if (attemptId) return <QuizAttempt attemptId={attemptId} />;
   if (q.error) return <ErrorState message={errorMessage(q.error)} />;
@@ -85,46 +121,80 @@ export function StudentQuizPage() {
   const { quiz, attempts } = q.data;
   const s = STATUS[quiz.status];
   const remaining = quiz.maxAttempts - attempts.length;
+  const resuming = Boolean(quiz.openAttemptId);
+  const strictRecovery = quiz.recoveryPolicy === 'TERMINATE_ON_REFRESH';
+  const enter = async () => {
+    if (start.isPending || !accepted) return;
+    // Must run inside the click: browsers only allow full screen from a user gesture.
+    if (quiz.requireFullscreen && fullscreenSupported() && !(await enterFullscreen())) toast.warning('Full screen could not be started. You’ll be asked again in the examination.');
+    start.mutate();
+  };
+  const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? '' : 's'}`;
+  const details: Array<[string, string | number]> = [
+    ['Subject', quiz.subjectName ?? '—'],
+    ['Questions', quiz.questionCount],
+    ['Total marks', quiz.totalMarks],
+    ['Marks per question', quiz.uniformMarks ? quiz.marksPerQuestion : 'Varies by question'],
+    ['Negative marking', quiz.negativeMarking > 0 ? `−${quiz.negativeMarking} per wrong answer` : 'None'],
+    ['Pass mark', quiz.passingPercentage === null ? 'None' : `${quiz.passingPercentage}% (${quiz.passingMarks} marks)`],
+    ['Duration', quiz.durationMinutes ? `${quiz.durationMinutes} min` : 'Until the closing time'],
+    ['Attempts', `${quiz.attemptsUsed} of ${quiz.maxAttempts} used`],
+    ['Opens', formatDateTime(quiz.startAt)],
+    ['Closes', formatDateTime(quiz.dueAt)],
+  ];
   return (
-    <div className="mx-auto max-w-2xl">
+    <div className="mx-auto max-w-3xl">
       <Link to="/student/quizzes" className="text-[13.5px] text-ink-muted hover:text-forest">← My quizzes</Link>
       <div className="surface mt-3 p-6 sm:p-8">
         <div className="flex items-start justify-between gap-3">
           <div>
-            <p className="eyebrow">{quiz.subjectName}</p>
+            <p className="eyebrow">Examination instructions</p>
             <h1 className="mt-1 font-display text-[28px] font-semibold leading-tight">{quiz.title}</h1>
           </div>
           <Badge tone={s.tone}>{s.label}</Badge>
         </div>
-        <dl className="mt-6 grid grid-cols-2 gap-4 sm:grid-cols-3">
-          {[
-            ['Questions', quiz.questionCount],
-            ['Total marks', quiz.totalMarks],
-            ['Time limit', quiz.durationMinutes ? `${quiz.durationMinutes} min` : 'None'],
-            ['Attempts', `${attempts.length} of ${quiz.maxAttempts} used`],
-            ['Opens', formatDateTime(quiz.startAt)],
-            ['Due', formatDateTime(quiz.dueAt)],
-          ].map(([k, v]) => (
-            <div key={k as string} className="rounded-lg bg-ivory px-3 py-2.5"><dt className="text-[12px] text-ink-muted">{k}</dt><dd className="mt-0.5 font-medium">{v}</dd></div>
+        <dl className="mt-6 grid grid-cols-2 gap-3 sm:grid-cols-3">
+          {details.map(([k, v]) => (
+            <div key={k} className="rounded-lg bg-ivory px-3 py-2.5"><dt className="text-[12px] text-ink-muted">{k}</dt><dd className="mt-0.5 font-medium">{v}</dd></div>
           ))}
         </dl>
-        <ul className="mt-5 space-y-1.5 text-[14px] text-ink-soft">
-          <li>• {quiz.immediateFeedback ? 'You’ll see feedback after checking each answer.' : 'You’ll see your results after you submit.'}</li>
-          {quiz.negativeMarking > 0 && <li>• Wrong answers lose {quiz.negativeMarking} mark{quiz.negativeMarking === 1 ? '' : 's'}; unanswered questions score zero.</li>}
-          {quiz.durationMinutes && <li>• The timer starts when you begin and keeps running if you leave. Your answers are submitted automatically when time runs out.</li>}
-          <li>• Your answers are saved as you go.</li>
+
+        <h2 className="mt-7 text-[15px] font-semibold">Feedback</h2>
+        <p className="mt-1 text-[14px] text-ink-soft">{FEEDBACK_TEXT[quiz.feedbackMode]}</p>
+
+        <h2 className="mt-6 text-[15px] font-semibold">Important instructions</h2>
+        <ul className="mt-2 space-y-1.5 text-[14px] text-ink-soft">
+          <li>• The timer starts only when you choose <strong>Enter examination</strong>. It is kept by the server and keeps running if you leave the page.</li>
+          <li>• When time runs out, your saved answers are submitted automatically.</li>
+          <li>• Answers are saved as you select them. If the connection drops, they are kept and saved again when it returns.</li>
+          {quiz.negativeMarking > 0 && <li>• Wrong answers lose {plural(quiz.negativeMarking, 'mark')}; unanswered questions score zero.</li>}
+          <li>• {quiz.navigationPolicy === 'sequential' ? 'Questions are answered in order. Once you move on, you can’t return to an earlier question.' : 'You can move between questions and mark them for review before submitting.'}</li>
+          {quiz.requireFullscreen && <li>• The examination runs in full screen. Leaving full screen is recorded.</li>}
+          <li>• Switching tabs or windows, leaving the page and using the browser’s Back button are recorded with the time.</li>
+          <li>• {quiz.violationPolicy === 'TERMINATE_ATTEMPT' ? `After ${plural(quiz.violationLimit, 'violation')} the examination ends and your saved answers are submitted.` : 'Violations are reported to your teacher; they do not end the examination.'}</li>
+          <li>• {strictRecovery ? 'Do not reload or close the page: reopening this examination ends your attempt and submits your saved answers.' : 'If the page reloads or your connection drops, reopen this quiz to continue where you left off. The timer is not reset.'}</li>
+          <li>• Use one window only. Opening the examination in another tab moves it there.</li>
         </ul>
-        <div className="mt-7 flex flex-wrap items-center gap-3">
-          {quiz.canStart ? (
-            <Button size="lg" loading={start.isPending} onClick={() => start.mutate()}>
-              {quiz.openAttemptId ? 'Resume quiz' : attempts.length ? `Start attempt ${attempts.length + 1}` : 'Start quiz'}
+
+        {quiz.canStart ? (
+          <div className="mt-7 space-y-4">
+            {resuming && (
+              <Notice tone={strictRecovery ? 'danger' : 'warning'} title="You have an examination in progress">
+                {strictRecovery ? 'This examination does not allow recovery. Reopening it will end your attempt and submit the answers you saved.' : `You can continue where you left off${quiz.openAttemptDeadlineAt ? `; time runs out at ${formatDateTime(quiz.openAttemptDeadlineAt)}` : ''}.`}
+              </Notice>
+            )}
+            <Checkbox checked={accepted} onChange={(e) => setAccepted(e.target.checked)} label="I have read and accept these examination instructions." />
+            <Button size="lg" disabled={!accepted} loading={start.isPending} onClick={enter}>
+              {resuming ? (strictRecovery ? 'Reopen and submit' : 'Resume examination') : attempts.length ? `Enter examination (attempt ${attempts.length + 1})` : 'Enter examination'}
             </Button>
-          ) : (
+          </div>
+        ) : (
+          <div className="mt-7">
             <Notice tone={quiz.status === 'missed' ? 'danger' : 'forest'}>
               {quiz.status === 'upcoming' ? `This quiz opens ${formatDateTime(quiz.startAt)}.` : quiz.status === 'missed' ? 'The deadline has passed.' : remaining <= 0 ? 'You’ve used all your attempts.' : 'This quiz is closed.'}
             </Notice>
-          )}
-        </div>
+          </div>
+        )}
       </div>
       {attempts.some((a) => a.status === 'submitted') && (
         <Card title="Your attempts" className="mt-5">
@@ -145,7 +215,11 @@ export function StudentQuizPage() {
 /* ---------------------------------- Results -------------------------------- */
 
 interface ResultView {
-  attempt: { id: string; assignmentId: string; title: string; subjectName?: string; attemptNumber: number; submittedAt: string; autoSubmitted: boolean; score: number; maxScore: number; percentage: number; correctCount: number; incorrectCount: number; unansweredCount: number; negativeMarking: number; showCorrectAnswers: boolean };
+  attempt: {
+    id: string; assignmentId: string; title: string; subjectName?: string; attemptNumber: number; startedAt?: string; submittedAt: string; timeTakenSeconds: number | null; autoSubmitted: boolean;
+    submissionReason: 'manual' | 'timeout' | 'violation' | 'recovery_disabled'; terminated: boolean; terminationReason: string | null; violationCount: number;
+    score: number; maxScore: number; percentage: number; passingPercentage: number | null; passed: boolean | null; correctCount: number; incorrectCount: number; unansweredCount: number; negativeMarking: number; showCorrectAnswers: boolean; feedbackMode: FeedbackMode;
+  };
   topics: Array<{ name: string; accuracy: number; correct: number; total: number }>;
   strengths: string[];
   revisionTopics: string[];
@@ -163,6 +237,11 @@ export function StudentResultPage() {
   const grade = a.percentage >= 75 ? 'Excellent work' : a.percentage >= 50 ? 'Good effort' : 'Keep practising';
   return (
     <div className="mx-auto max-w-4xl space-y-6">
+      {a.terminated && (
+        <Notice tone="danger" title="This examination was ended early">
+          {a.terminationReason ?? 'The examination security policy ended this attempt.'} The answers you had saved were graded.
+        </Notice>
+      )}
       <section className="surface overflow-hidden">
         <div className="relative bg-forest px-6 py-8 text-ivory sm:px-8">
           <div className="pattern-grid absolute inset-0 opacity-60" aria-hidden />
@@ -170,11 +249,13 @@ export function StudentResultPage() {
             <div>
               <p className="eyebrow !text-gold">{a.subjectName} · Attempt {a.attemptNumber}</p>
               <h1 className="mt-1 font-display text-[28px] font-semibold text-ivory">{a.title}</h1>
-              <p className="mt-1 text-[14px] text-ivory/70">{grade}. Submitted {formatDateTime(a.submittedAt)}{a.autoSubmitted ? ' (time limit reached)' : ''}</p>
+              <p className="mt-1 text-[14px] text-ivory/70">{grade}. Submitted {formatDateTime(a.submittedAt)}{SUBMITTED_HOW[a.submissionReason] ?? ''}</p>
+              {a.timeTakenSeconds !== null && <p className="mt-0.5 text-[13px] text-ivory/60">Time taken: {fmtDuration(a.timeTakenSeconds)}</p>}
             </div>
             <div className="text-left sm:text-right">
-              <p className="font-display text-[52px] font-semibold leading-none text-gold tabular-nums">{a.percentage.toFixed(0)}%</p>
+              <p className="font-display text-[52px] font-semibold leading-none text-gold tabular-nums">{fmtPct(a.percentage)}%</p>
               <p className="mt-1 text-[14px] text-ivory/80 tabular-nums">{a.score} / {a.maxScore} marks</p>
+              {a.passed !== null && <span className={clsx('mt-2 inline-block rounded-md px-2.5 py-0.5 text-[13px] font-semibold', a.passed ? 'bg-success-50 text-success' : 'bg-danger-50 text-danger')}>{a.passed ? 'Passed' : 'Not passed'} · pass mark {a.passingPercentage}%</span>}
             </div>
           </div>
         </div>
@@ -209,7 +290,7 @@ export function StudentResultPage() {
       <section>
         <div className="mb-3 flex items-center justify-between">
           <h2 className="font-display text-[22px] font-semibold">Review</h2>
-          {!a.showCorrectAnswers && <Badge>Correct answers hidden by your teacher</Badge>}
+          {a.feedbackMode === 'SCORE_ONLY' && <Badge>Correct answers and explanations hidden by your teacher</Badge>}
         </div>
         <ol className="space-y-3">
           {questions.map((qq, i) => (

@@ -3,7 +3,7 @@
  * `onDailyProblemAnswered`; both are idempotent and never throw.
  */
 export { onAttemptGraded, onDailyProblemAnswered, onPracticeCompleted, summaryFor, badgesFor, xpHistory, classEngagement, catchUp, institutionGamification, todayFor, ensureMissions } from './service';
-export { dailyProblemFor, overrideDailyProblem, candidatePool, studentDailyProblem, studentClasses, todaysClassFor, rotatedClass, studentView } from './dailyProblem';
+export { dailyProblemFor, overrideDailyProblem, candidatePool, studentDailyProblem, studentClasses, todaysClassFor, rotatedClass, studentView, dailyProblemXp } from './dailyProblem';
 export { levelFor, levelProgress, xpForLevel } from './levels';
 export { applyActiveDay, streakView, emptyStreak } from './streak';
 export { BADGES } from './badges';

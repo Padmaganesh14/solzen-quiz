@@ -1,26 +1,25 @@
-import { Router } from 'express';
+import { Router, type Request } from 'express';
 import { Types } from 'mongoose';
-import { answerSchema, dailyProblemAnswerSchema, flashcardGradeSchema, flashcardQuerySchema, practiceAnswerSchema, reviewAnswerSchema, startPracticeSchema, startRevisionSchema, xpHistoryQuerySchema } from '@portal/shared';
-import { AppError, badRequest, conflict, forbidden, isDuplicateKeyError, notFound } from '../../lib/errors';
+import { answerSchema, EXAM_SESSION_HEADER, navigateSchema, reviewMarkSchema, startAttemptSchema, violationSchema, dailyProblemAnswerSchema, flashcardGradeSchema, flashcardQuerySchema, practiceAnswerSchema, reviewAnswerSchema, startPracticeSchema, startRevisionSchema, xpHistoryQuerySchema } from '@portal/shared';
+import { badRequest, conflict, isDuplicateKeyError, notFound } from '../../lib/errors';
 import { ah, ok } from '../../lib/http';
 import { guard, tenantOf, type AuthContext } from '../../middleware/auth';
-import { idParam, queryOf, validate } from '../../middleware/common';
-import { Class, DailyProblem, DailyProblemResponse, Enrollment, QuizAssignment, QuizAttempt, QuizVersion, StudentAnswer, Subject, User, type QuizVersionDoc } from '../../models';
+import { idParam, limiter, queryOf, validate } from '../../middleware/common';
+import { Class, DailyProblem, DailyProblemResponse, Enrollment, QuizAssignment, QuizAttempt, QuizVersion, Subject, User } from '../../models';
 import { publicUser } from '../../services/accounts';
 import { audit } from '../../services/audit';
-import { feedbackPolicy, gradeAnswer, gradeAttempt } from '../../services/grading';
+import { attemptView, checkSession, examPolicyOf, expireIfNeeded, finalizeAttempt, GRACE_MS, markForReview, myAttempt, navigate, recordViolation, resultView, resumeExam, saveAnswer, startExam, versionOf } from '../../services/exam';
 import { studentProgress } from '../../services/progress';
-import { answerPractice, answerReview, dueReviews, flashcards, getSession, gradeFlashcard, masteryFor, onAttemptGradedLearning, recentSessions, recommendationFor, startAdaptive, startRevision, studyPlanFor, weakTopicsOf } from '../../services/learning';
-import { badgesFor, institutionGamification, onAttemptGraded, onDailyProblemAnswered, studentDailyProblem, studentView, todaysClassFor, summaryFor, todayFor, xpHistory } from '../../services/gamification';
+import { answerPractice, answerReview, dueReviews, flashcards, getSession, gradeFlashcard, masteryFor, recentSessions, recommendationFor, startAdaptive, startRevision, studyPlanFor, weakTopicsOf } from '../../services/learning';
+import { badgesFor, dailyProblemXp, institutionGamification, onAttemptGraded, onDailyProblemAnswered, studentDailyProblem, studentView, todaysClassFor, summaryFor, todayFor, xpHistory } from '../../services/gamification';
 
 export const studentRouter = Router();
 studentRouter.use(...guard('student'));
 
 type Ctx = AuthContext & { institutionId: Types.ObjectId };
-type Attempt = InstanceType<typeof QuizAttempt>;
 
-/** Answers submitted within this grace period after the deadline are still accepted (network latency). */
-const GRACE_MS = 30_000;
+/** Browser events can fire in bursts; the service also de-duplicates within a short window. */
+const violationLimiter = limiter({ windowMs: 60_000, max: 60, key: (req) => `exam-violation:${tenantOf(req).userId.toString()}` });
 
 async function myAssignment(ctx: Ctx, id: Types.ObjectId) {
   // Scoped by institution AND recipient list: a student can never load someone else's assignment.
@@ -29,63 +28,15 @@ async function myAssignment(ctx: Ctx, id: Types.ObjectId) {
   return a;
 }
 
-async function myAttempt(ctx: Ctx, id: Types.ObjectId) {
-  const attempt = await QuizAttempt.findOne({ _id: id, institutionId: ctx.institutionId, studentId: ctx.userId });
-  if (!attempt) throw notFound('Attempt not found');
-  return attempt;
-}
+/** The exam page's session key, sent on every write (see services/exam checkSession). */
+const sessionKeyOf = (req: Request) => req.get(EXAM_SESSION_HEADER) ?? undefined;
 
-const versionOf = async (attempt: { quizVersionId: Types.ObjectId }) => {
-  const v = await QuizVersion.findById(attempt.quizVersionId).lean();
-  if (!v) throw notFound('Quiz version not found');
-  return v as QuizVersionDoc;
-};
-
-/** Grades every answer from the stored key and closes the attempt. Idempotent and race-safe. */
-async function finalize(attempt: Attempt, version: QuizVersionDoc, auto: boolean) {
-  const answers = await StudentAnswer.find({ attemptId: attempt._id }).lean();
-  const selected = new Map(answers.map((a) => [a.qid, a.selectedOptionId]));
-  const result = gradeAttempt(version.questions, selected, version.negativeMarking);
-  const closed = await QuizAttempt.findOneAndUpdate(
-    { _id: attempt._id, status: 'in_progress' },
-    {
-      status: 'submitted',
-      submittedAt: new Date(),
-      autoSubmitted: auto,
-      score: result.score,
-      maxScore: result.maxScore,
-      percentage: result.percentage,
-      correctCount: result.correctCount,
-      incorrectCount: result.incorrectCount,
-      unansweredCount: result.unansweredCount,
-      topicStats: result.topicStats,
-    },
-    { new: true },
-  );
-  if (!closed) return QuizAttempt.findById(attempt._id); // already submitted by a concurrent request
-  await Promise.all(
-    result.graded.map((g) => {
-      const q = version.questions.find((x) => x.qid === g.qid)!;
-      return StudentAnswer.updateOne(
-        { attemptId: attempt._id, qid: g.qid },
-        { $set: { isCorrect: g.isCorrect, marksAwarded: g.marksAwarded, topic: q.topic }, $setOnInsert: { institutionId: attempt.institutionId, studentId: attempt.studentId, quizId: attempt.quizId, selectedOptionId: null } },
-        { upsert: true },
-      );
-    }),
-  );
-  // Academic mastery + review schedule, then XP. Neither throws, so grading can't be broken; both idempotent.
-  await onAttemptGradedLearning(closed);
-  await onAttemptGraded(closed);
-  return closed;
-}
-
-/** Auto-submits an open attempt whose deadline (plus grace) has passed. */
-async function expireIfNeeded(attempt: Attempt) {
-  if (attempt.status === 'in_progress' && attempt.deadlineAt.getTime() + GRACE_MS < Date.now()) {
-    const v = await versionOf(attempt);
-    return (await finalize(attempt, v, true))!;
-  }
-  return attempt;
+/** Loads the student's own attempt for a write, closing it first if the deadline passed, and checks the exam session. */
+async function writableAttempt(req: Request) {
+  const ctx = tenantOf(req);
+  const attempt = await myAttempt(ctx, idParam(req), true);
+  if (attempt.status === 'in_progress') checkSession(attempt, sessionKeyOf(req));
+  return { ctx, attempt, v: await versionOf(attempt) };
 }
 
 function studentStatus(a: { startAt: Date; dueAt: Date; closedAt?: Date | null }, attempts: Array<{ status: string }>, maxAttempts: number) {
@@ -162,6 +113,9 @@ studentRouter.get(
     const v = await versionOf(a);
     const attempts = await QuizAttempt.find({ assignmentId: a._id, studentId: ctx.userId }).sort({ attemptNumber: 1 }).lean();
     const status = studentStatus(a, attempts, v.maxAttempts);
+    const policy = examPolicyOf(v);
+    const open = attempts.find((x) => x.status === 'in_progress');
+    // Instructions page: everything comes from the published version's configuration, never the answer key.
     ok(res, {
       quiz: {
         id: a._id.toString(),
@@ -171,14 +125,21 @@ studentRouter.get(
         dueAt: a.dueAt,
         questionCount: v.questions.length,
         totalMarks: v.totalMarks,
+        marksPerQuestion: v.marksPerQuestion,
+        uniformMarks: v.questions.every((q) => q.marks === v.questions[0]?.marks),
         durationMinutes: v.durationMinutes,
         maxAttempts: v.maxAttempts,
+        attemptsUsed: attempts.length,
         negativeMarking: v.negativeMarking,
         immediateFeedback: v.immediateFeedback,
         showCorrectAnswers: v.showCorrectAnswers,
+        displayMode: v.displayMode,
+        ...policy,
+        passingMarks: policy.passingPercentage === null ? null : Math.round(((policy.passingPercentage / 100) * v.totalMarks) * 100) / 100,
         status,
         canStart: status === 'available' || status === 'retake_available' || status === 'in_progress',
-        openAttemptId: attempts.find((x) => x.status === 'in_progress')?._id.toString(),
+        openAttemptId: open?._id.toString(),
+        openAttemptDeadlineAt: open?.deadlineAt,
       },
       attempts: attempts.map((x) => ({ id: x._id.toString(), attemptNumber: x.attemptNumber, status: x.status, percentage: x.status === 'submitted' ? x.percentage : null, submittedAt: x.submittedAt })),
     });
@@ -187,99 +148,39 @@ studentRouter.get(
 
 studentRouter.post(
   '/quizzes/:id/start',
+  validate(startAttemptSchema),
   ah(async (req, res) => {
     const ctx = tenantOf(req);
     const a = await myAssignment(ctx, idParam(req));
     const v = await versionOf(a);
-    const now = new Date();
-    const open = await QuizAttempt.findOne({ assignmentId: a._id, studentId: ctx.userId, status: 'in_progress' });
-    if (open) {
-      const after = await expireIfNeeded(open);
-      if (after.status === 'in_progress') return ok(res, { attemptId: after._id.toString(), resumed: true });
-    }
-    if (a.startAt > now) throw forbidden('This quiz has not opened yet');
-    if (a.closedAt || a.dueAt <= now) throw forbidden('This quiz is closed');
-    const used = await QuizAttempt.countDocuments({ assignmentId: a._id, studentId: ctx.userId });
-    if (used >= v.maxAttempts) throw forbidden('You have used all your attempts for this quiz');
-    const deadline = v.durationMinutes ? new Date(Math.min(now.getTime() + v.durationMinutes * 60_000, a.dueAt.getTime())) : a.dueAt;
-    try {
-      const attempt = await QuizAttempt.create({
-        institutionId: ctx.institutionId,
-        assignmentId: a._id,
-        quizId: a.quizId,
-        quizVersionId: a.quizVersionId,
-        studentId: ctx.userId,
-        classId: a.classId,
-        attemptNumber: used + 1,
-        deadlineAt: deadline,
-        maxScore: v.totalMarks,
-        subjectName: a.subjectName,
-      });
-      ok(res, { attemptId: attempt._id.toString(), resumed: false }, 201);
-    } catch (err) {
-      // Two tabs started at once: the unique indexes let only one attempt through.
-      if (isDuplicateKeyError(err)) {
-        const existing = await QuizAttempt.findOne({ assignmentId: a._id, studentId: ctx.userId, status: 'in_progress' });
-        if (existing) return ok(res, { attemptId: existing._id.toString(), resumed: true });
-        throw conflict('Another attempt was started at the same time. Refresh and try again.');
-      }
-      throw err;
-    }
+    const { created, session } = await startExam(ctx, a, v, { sessionKey: req.body.sessionKey, acceptInstructions: req.body.acceptInstructions });
+    if (created) await audit(req, { action: 'quiz.attempt_started', targetType: 'QuizAttempt', targetId: new Types.ObjectId(session.attemptId), summary: `Started ${v.title}` });
+    ok(res, session, created ? 201 : 200);
   }),
 );
 
 /* --------------------------------- Attempts -------------------------------- */
-
-interface AnswerRow {
-  qid: string;
-  selectedOptionId: string | null;
-  locked: boolean;
-  isCorrect: boolean | null;
-}
-
-/** Builds the per-question view, revealing correctness, answers and explanations only as the policy allows. */
-function questionView(v: QuizVersionDoc, q: QuizVersionDoc['questions'][number], ans: AnswerRow | undefined, submitted: boolean) {
-  const policy = feedbackPolicy({ immediateFeedback: v.immediateFeedback, showCorrectAnswers: v.showCorrectAnswers, submitted, locked: Boolean(ans?.locked) });
-  const selected = ans?.selectedOptionId ?? null;
-  const isCorrect = selected ? selected === q.correctOptionId : null;
-  const base = { qid: q.qid, question: q.question, options: q.options.map((o) => ({ id: o.id, text: o.text })), topic: q.topic, marks: q.marks, selectedOptionId: selected, locked: Boolean(ans?.locked) };
-  if (!policy.showCorrectness) return base;
-  return {
-    ...base,
-    feedback: {
-      isCorrect,
-      marksAwarded: isCorrect === null ? 0 : isCorrect ? q.marks : -Math.abs(v.negativeMarking),
-      correctOptionId: policy.showCorrectAnswer ? q.correctOptionId : undefined,
-      explanation: policy.showCorrectAnswer || isCorrect ? q.explanation : undefined,
-    },
-  };
-}
 
 studentRouter.get(
   '/attempts/:id',
   ah(async (req, res) => {
     const ctx = tenantOf(req);
     const attempt = await expireIfNeeded(await myAttempt(ctx, idParam(req)));
-    const v = await versionOf(attempt);
-    if (attempt.status === 'submitted') return ok(res, { attemptId: attempt._id.toString(), status: 'submitted' });
-    const answers = await StudentAnswer.find({ attemptId: attempt._id }).lean();
-    const byQid = new Map(answers.map((a) => [a.qid, a as unknown as AnswerRow]));
-    ok(res, {
-      attemptId: attempt._id.toString(),
-      status: attempt.status,
-      title: v.title,
-      subjectName: v.subjectName,
-      attemptNumber: attempt.attemptNumber,
-      maxAttempts: v.maxAttempts,
-      deadlineAt: attempt.deadlineAt,
-      serverNow: new Date(),
-      durationMinutes: v.durationMinutes,
-      displayMode: v.displayMode,
-      immediateFeedback: v.immediateFeedback,
-      negativeMarking: v.negativeMarking,
-      totalMarks: v.totalMarks,
-      questions: v.questions.map((q) => questionView(v, q, byQid.get(q.qid), false)),
-    });
+    if (attempt.status === 'submitted') return ok(res, { attemptId: attempt._id.toString(), status: 'submitted', terminated: Boolean(attempt.terminated) });
+    ok(res, await attemptView(attempt, await versionOf(attempt)));
+  }),
+);
+
+/** Recovery: called by the examination page when it loads. Applies the institution's recovery policy. */
+studentRouter.post(
+  '/attempts/:id/resume',
+  validate(startAttemptSchema),
+  ah(async (req, res) => {
+    const ctx = tenantOf(req);
+    const attempt = await myAttempt(ctx, idParam(req), true);
+    const session = await resumeExam(attempt, await versionOf(attempt), req.body.sessionKey);
+    if (session.resumed) await audit(req, { action: session.terminated ? 'quiz.attempt_terminated' : 'quiz.attempt_recovered', targetType: 'QuizAttempt', targetId: attempt._id, summary: session.terminated ? 'Examination ended: recovery not allowed' : 'Examination recovered after reload' });
+    ok(res, session);
   }),
 );
 
@@ -287,37 +188,38 @@ studentRouter.put(
   '/attempts/:id/answers',
   validate(answerSchema),
   ah(async (req, res) => {
-    const ctx = tenantOf(req);
-    const attempt = await myAttempt(ctx, idParam(req));
-    if (attempt.status !== 'in_progress') throw conflict('This attempt has already been submitted');
-    if (attempt.deadlineAt.getTime() + GRACE_MS < Date.now()) {
-      await expireIfNeeded(attempt);
-      throw new AppError(410, 'EXPIRED', 'Time is up. Your answers have been submitted.');
-    }
-    const v = await versionOf(attempt);
-    const q = v.questions.find((x) => x.qid === req.body.questionId);
-    if (!q) throw badRequest('Unknown question');
-    const selected: string | null = req.body.selectedOptionId;
-    if (selected && !q.options.some((o) => o.id === selected)) throw badRequest('Unknown option');
-    const lock = v.immediateFeedback && Boolean(req.body.lock);
-    if (lock && !selected) throw badRequest('Choose an answer before checking it');
-    const graded = lock ? gradeAnswer(q, selected, v.negativeMarking) : null;
-    // A locked answer cannot be changed: the filter excludes locked rows, so the upsert fails with a duplicate key.
-    try {
-      await StudentAnswer.updateOne(
-        { attemptId: attempt._id, qid: q.qid, locked: { $ne: true } },
-        {
-          $set: { selectedOptionId: selected, locked: lock, answeredAt: new Date(), topic: q.topic, ...(graded ? { isCorrect: graded.isCorrect, marksAwarded: graded.marksAwarded } : {}) },
-          $setOnInsert: { institutionId: ctx.institutionId, studentId: ctx.userId, quizId: attempt.quizId },
-        },
-        { upsert: true },
-      );
-    } catch (err) {
-      if (isDuplicateKeyError(err)) throw conflict('This answer is locked and can no longer be changed');
-      throw err;
-    }
-    const ans = { qid: q.qid, selectedOptionId: selected, locked: lock, isCorrect: graded?.isCorrect ?? null };
-    ok(res, { question: questionView(v, q, ans, false) });
+    const { attempt, v } = await writableAttempt(req);
+    ok(res, await saveAnswer(attempt, v, req.body));
+  }),
+);
+
+studentRouter.put(
+  '/attempts/:id/review',
+  validate(reviewMarkSchema),
+  ah(async (req, res) => {
+    const { attempt, v } = await writableAttempt(req);
+    ok(res, await markForReview(attempt, v, req.body));
+  }),
+);
+
+studentRouter.post(
+  '/attempts/:id/navigate',
+  validate(navigateSchema),
+  ah(async (req, res) => {
+    const { attempt, v } = await writableAttempt(req);
+    ok(res, await navigate(attempt, v, req.body.index));
+  }),
+);
+
+studentRouter.post(
+  '/attempts/:id/violations',
+  violationLimiter,
+  validate(violationSchema),
+  ah(async (req, res) => {
+    const { attempt, v } = await writableAttempt(req);
+    const result = await recordViolation(attempt, v, req.body);
+    if (result.terminated) await audit(req, { action: 'quiz.attempt_terminated', targetType: 'QuizAttempt', targetId: attempt._id, summary: `Examination ended after ${result.violationCount} violations` });
+    ok(res, result);
   }),
 );
 
@@ -325,18 +227,20 @@ studentRouter.post(
   '/attempts/:id/submit',
   ah(async (req, res) => {
     const ctx = tenantOf(req);
-    const attempt = await myAttempt(ctx, idParam(req));
+    const attempt = await myAttempt(ctx, idParam(req), true);
     if (attempt.status === 'submitted') {
-      // Double submit / retry: re-running the hook returns the stored rewards and awards nothing new.
-      return ok(res, { attemptId: attempt._id.toString(), alreadySubmitted: true, rewards: await onAttemptGraded(attempt) });
+      // Double submit / retry / auto-submit racing a manual one: re-running the hook returns the stored rewards and awards nothing new.
+      return ok(res, { attemptId: attempt._id.toString(), alreadySubmitted: true, autoSubmitted: attempt.autoSubmitted, terminated: Boolean(attempt.terminated), rewards: await onAttemptGraded(attempt) });
     }
+    checkSession(attempt, sessionKeyOf(req));
     const v = await versionOf(attempt);
     const auto = attempt.deadlineAt.getTime() + GRACE_MS < Date.now();
-    const done = await finalize(attempt, v, auto);
+    // Scores are computed from the stored key only; anything in the request body is ignored.
+    const done = await finalizeAttempt(attempt, v, auto ? 'timeout' : 'manual');
     await audit(req, { action: 'quiz.attempt_submitted', targetType: 'QuizAttempt', targetId: attempt._id, summary: `Submitted ${v.title} (attempt ${attempt.attemptNumber})` });
     // Server-computed only; the client never sends scores or rewards. Null when gamification is off.
-    const rewards = done ? await onAttemptGraded(done) : null;
-    ok(res, { attemptId: done!._id.toString(), autoSubmitted: auto, rewards });
+    const rewards = await onAttemptGraded(done);
+    ok(res, { attemptId: done._id.toString(), autoSubmitted: done.autoSubmitted, terminated: Boolean(done.terminated), rewards });
   }),
 );
 
@@ -346,37 +250,7 @@ studentRouter.get(
     const ctx = tenantOf(req);
     const attempt = await expireIfNeeded(await myAttempt(ctx, idParam(req)));
     if (attempt.status !== 'submitted') throw conflict('Submit the quiz to see your result');
-    const v = await versionOf(attempt);
-    const [answers, previous] = await Promise.all([
-      StudentAnswer.find({ attemptId: attempt._id }).lean(),
-      QuizAttempt.find({ assignmentId: attempt.assignmentId, studentId: ctx.userId, status: 'submitted' }).sort({ attemptNumber: 1 }).lean(),
-    ]);
-    const byQid = new Map(answers.map((a) => [a.qid, a as unknown as AnswerRow]));
-    const topics = attempt.topicStats.map((t) => ({ name: t.topic ?? 'General', correct: t.correct ?? 0, total: t.total ?? 0, accuracy: t.total ? ((t.correct ?? 0) / t.total) * 100 : 0 })).sort((x, y) => y.accuracy - x.accuracy);
-    ok(res, {
-      attempt: {
-        id: attempt._id.toString(),
-        assignmentId: attempt.assignmentId.toString(),
-        title: v.title,
-        subjectName: v.subjectName,
-        attemptNumber: attempt.attemptNumber,
-        submittedAt: attempt.submittedAt,
-        autoSubmitted: attempt.autoSubmitted,
-        score: attempt.score,
-        maxScore: attempt.maxScore,
-        percentage: attempt.percentage,
-        correctCount: attempt.correctCount,
-        incorrectCount: attempt.incorrectCount,
-        unansweredCount: attempt.unansweredCount,
-        negativeMarking: v.negativeMarking,
-        showCorrectAnswers: v.showCorrectAnswers,
-      },
-      topics,
-      strengths: topics.filter((t) => t.accuracy >= 75).map((t) => t.name),
-      revisionTopics: topics.filter((t) => t.accuracy < 60).map((t) => t.name),
-      previousAttempts: previous.map((p) => ({ id: p._id.toString(), attemptNumber: p.attemptNumber, percentage: p.percentage, submittedAt: p.submittedAt })),
-      questions: v.questions.map((q) => questionView(v, q, byQid.get(q.qid), true)),
-    });
+    ok(res, await resultView(attempt, await versionOf(attempt)));
   }),
 );
 
@@ -479,7 +353,7 @@ studentRouter.post(
       }
     }
     const rewards = await onDailyProblemAnswered(response!);
-    ok(res, { alreadyAnswered, problem: studentView(klass, dp.day, dp as never, response), rewards });
+    ok(res, { alreadyAnswered, problem: studentView(klass, dp.day, dp as never, response, await dailyProblemXp(ctx.userId, response!._id)), rewards });
   }),
 );
 

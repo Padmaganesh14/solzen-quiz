@@ -7,7 +7,7 @@ import { AIUsageLog, GenerationJob, LearningMaterial, Question, QuizGenerationCa
 import { Institution } from '../../models/Institution';
 import { estimateCost, getSettings } from '../settings';
 import { acquire, complete, fail, heartbeat, waitForEntry } from './cache';
-import { generator, type GenerateParams, type RawQuestion } from './generator';
+import { generator, notConfiguredMessage, type GenerateParams, type RawQuestion } from './generator';
 import { buildCacheKey, normText, planTopics, PROMPT_VERSION, questionHash, selectSourceText, type TopicPlan } from './normalize';
 
 type Id = Types.ObjectId;
@@ -221,7 +221,7 @@ export async function startGeneration(request: GenerationRequest, actor: Actor, 
   const likelyHit = Boolean(cached && (!cached.expiresAt || cached.expiresAt > new Date()));
   // Cache hits are free, so quotas and configuration only gate real model calls.
   if (!likelyHit) {
-    if (!generator().configured) throw serviceUnavailable('AI question generation is not configured. Ask your administrator to set OPENAI_API_KEY.');
+    if (!generator().configured) throw serviceUnavailable(notConfiguredMessage());
     await assertQuota(actor);
   }
   let job;

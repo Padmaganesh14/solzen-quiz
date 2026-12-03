@@ -1,5 +1,5 @@
 import { Schema, model, type InferSchemaType, type Types } from 'mongoose';
-import { DIFFICULTIES, OPTION_IDS } from '@portal/shared';
+import { DIFFICULTIES, NAVIGATION_POLICIES, OPTION_IDS, RECOVERY_POLICIES, SUBMISSION_REASONS, VIOLATION_POLICIES, VIOLATION_TYPES } from '@portal/shared';
 
 // `misconceptionTag` labels what a wrong option represents. Teacher-facing only; never sent to students.
 const optionSchema = new Schema({ id: { type: String, enum: OPTION_IDS, required: true }, text: { type: String, required: true }, misconceptionTag: { type: String, maxlength: 80 } }, { _id: false });
@@ -31,6 +31,14 @@ const settingsFields = {
   immediateFeedback: { type: Boolean, default: false },
   showCorrectAnswers: { type: Boolean, default: true },
   displayMode: { type: String, enum: ['one', 'list'], default: 'one' },
+  // Examination mode. Versions published before these existed read as undefined: callers fall back
+  // to the unrestricted defaults (see examPolicyOf in services/exam).
+  passingPercentage: { type: Number, default: 40 },
+  navigationPolicy: { type: String, enum: NAVIGATION_POLICIES, default: 'free' },
+  requireFullscreen: { type: Boolean, default: false },
+  violationPolicy: { type: String, enum: VIOLATION_POLICIES, default: 'WARNING_ONLY' },
+  violationLimit: { type: Number, default: 3 },
+  recoveryPolicy: { type: String, enum: RECOVERY_POLICIES, default: 'ALLOW_RESUME' },
 };
 
 /** Editable working copy owned by a teacher. Students never read this directly. */
@@ -110,6 +118,8 @@ export type QuizAssignmentDoc = InferSchemaType<typeof quizAssignmentSchema> & {
 export const QuizAssignment = model('QuizAssignment', quizAssignmentSchema);
 
 const topicStatSchema = new Schema({ topic: String, correct: Number, total: Number }, { _id: false });
+/** A browser event reported during an examination, stamped with the server's clock. */
+const violationSchema = new Schema({ type: { type: String, enum: VIOLATION_TYPES, required: true }, at: { type: Date, required: true }, clientAt: Date, detail: String, counted: { type: Boolean, default: true } }, { _id: false });
 
 const quizAttemptSchema = new Schema(
   {
@@ -134,6 +144,23 @@ const quizAttemptSchema = new Schema(
     unansweredCount: { type: Number, default: 0 },
     topicStats: { type: [topicStatSchema], default: [] },
     subjectName: String,
+    /* Examination mode */
+    instructionsAcceptedAt: Date,
+    /** SHA-256 of the key held in memory by the one exam page allowed to write to this attempt. */
+    sessionKeyHash: { type: String, select: false },
+    sessionIssuedAt: Date,
+    resumeCount: { type: Number, default: 0 },
+    /** Furthest question reached; in sequential mode earlier questions are frozen. */
+    currentIndex: { type: Number, default: 0 },
+    violations: { type: [violationSchema], default: [] },
+    violationCount: { type: Number, default: 0 },
+    lastViolationAt: Date,
+    submissionReason: { type: String, enum: SUBMISSION_REASONS },
+    terminated: { type: Boolean, default: false },
+    terminationReason: String,
+    terminatedAt: Date,
+    /** Null when the quiz has no pass mark. */
+    passed: { type: Boolean, default: null },
   },
   { timestamps: true },
 );
@@ -145,6 +172,7 @@ quizAttemptSchema.index(
 );
 quizAttemptSchema.index({ institutionId: 1, studentId: 1, submittedAt: -1 });
 quizAttemptSchema.index({ institutionId: 1, quizId: 1, status: 1 });
+quizAttemptSchema.index({ status: 1, deadlineAt: 1 }); // overdue-attempt sweep
 export type QuizAttemptDoc = InferSchemaType<typeof quizAttemptSchema> & { _id: Types.ObjectId };
 export const QuizAttempt = model('QuizAttempt', quizAttemptSchema);
 
@@ -162,6 +190,9 @@ const studentAnswerSchema = new Schema(
     isCorrect: { type: Boolean, default: null },
     marksAwarded: { type: Number, default: 0 },
     answeredAt: Date,
+    markedForReview: { type: Boolean, default: false },
+    /** Client save sequence of the stored selection; older (retried) saves are ignored. */
+    seq: { type: Number, default: 0 },
   },
   { timestamps: true },
 );

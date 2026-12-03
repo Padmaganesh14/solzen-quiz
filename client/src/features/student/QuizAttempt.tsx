@@ -1,13 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useBlocker, useNavigate } from 'react-router-dom';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import clsx from 'clsx';
-import { CheckCircle2, ChevronLeft, ChevronRight, Clock, Loader2, XCircle } from 'lucide-react';
-import { Button, ConfirmDialog, ErrorState, Notice, Skeleton } from '@/components/ui';
-import type { Rewards } from '@portal/shared';
+import { AlertTriangle, Bookmark, CheckCircle2, ChevronLeft, ChevronRight, Clock, CloudOff, Loader2, Maximize, ShieldAlert, XCircle } from 'lucide-react';
+import type { FeedbackMode, NavigationPolicy, RecoveryPolicy, Rewards, ViolationPolicy, ViolationResponse, ViolationType } from '@portal/shared';
+import { Button, ConfirmDialog, ErrorState, Modal, Notice, Skeleton } from '@/components/ui';
 import { ApiError, api, errorMessage } from '@/lib/api';
 import { showRewards } from './gamification';
+import { AnswerSaver, PAGE_EXAM_KEY, enterFullscreen, examApi, exitFullscreen, fullscreenSupported, isFullscreen, isRetryable, nextSeq, type SaveStatus } from './examSession';
 
 export interface Feedback {
   isCorrect: boolean | null;
@@ -23,9 +24,10 @@ export interface AttemptQuestion {
   marks: number;
   selectedOptionId: string | null;
   locked: boolean;
+  markedForReview?: boolean;
   feedback?: Feedback;
 }
-interface AttemptView {
+export interface AttemptView {
   attemptId: string;
   status: 'in_progress' | 'submitted';
   title: string;
@@ -34,11 +36,20 @@ interface AttemptView {
   maxAttempts: number;
   deadlineAt: string;
   serverNow: string;
+  remainingMs: number;
   durationMinutes: number | null;
   displayMode: 'one' | 'list';
   immediateFeedback: boolean;
   negativeMarking: number;
   totalMarks: number;
+  currentIndex: number;
+  violationCount: number;
+  navigationPolicy: NavigationPolicy;
+  requireFullscreen: boolean;
+  violationPolicy: ViolationPolicy;
+  violationLimit: number;
+  recoveryPolicy: RecoveryPolicy;
+  feedbackMode: FeedbackMode;
   questions: AttemptQuestion[];
 }
 
@@ -87,21 +98,23 @@ function OptionList({ q, onSelect, disabled, name }: { q: AttemptQuestion; onSel
   );
 }
 
-function useCountdown(deadline: string | undefined, serverNow: string | undefined) {
-  // Correct for clock skew between the device and the server.
-  const offset = useMemo(() => (serverNow ? new Date(serverNow).getTime() - Date.now() : 0), [serverNow]);
-  const [left, setLeft] = useState<number | null>(null);
+/**
+ * Remaining time from the server's `remainingMs`, counted on the monotonic clock so changing the
+ * device clock neither adds nor removes time. The server deadline stays authoritative.
+ */
+function useCountdown(remainingMs: number, receivedAt: number) {
+  const [left, setLeft] = useState(remainingMs);
   useEffect(() => {
-    if (!deadline) return;
-    const tick = () => setLeft(Math.max(0, new Date(deadline).getTime() - (Date.now() + offset)));
+    const end = receivedAt + remainingMs;
+    const tick = () => setLeft(Math.max(0, end - performance.now()));
     tick();
-    const t = setInterval(tick, 1000);
+    const t = setInterval(tick, 500);
     return () => clearInterval(t);
-  }, [deadline, offset]);
+  }, [remainingMs, receivedAt]);
   return left;
 }
 
-const fmtTime = (ms: number) => {
+export const fmtTime = (ms: number) => {
   const s = Math.ceil(ms / 1000);
   const h = Math.floor(s / 3600);
   const m = Math.floor((s % 3600) / 60);
@@ -109,200 +122,500 @@ const fmtTime = (ms: number) => {
   return h ? `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}` : `${m}:${String(sec).padStart(2, '0')}`;
 };
 
+/**
+ * Examination page. On load it first re-attaches to the attempt with this page's session key:
+ * the server decides whether that is the same page, an allowed recovery, or (when recovery is
+ * disabled) the end of the attempt. Only then are the questions and saved answers fetched.
+ */
 export function QuizAttempt({ attemptId }: { attemptId: string }) {
   const navigate = useNavigate();
-  const qc = useQueryClient();
-  const q = useQuery({ queryKey: ['student', 'attempt', attemptId], queryFn: () => api.get<AttemptView>(`/student/attempts/${attemptId}`), refetchOnWindowFocus: false, staleTime: Infinity });
-  const [questions, setQuestions] = useState<AttemptQuestion[]>([]);
-  const [index, setIndex] = useState(0);
-  const [saving, setSaving] = useState<Set<string>>(new Set());
-  const [checking, setChecking] = useState(false);
-  const [confirmSubmit, setConfirmSubmit] = useState(false);
-  const [submitting, setSubmitting] = useState(false);
-  const finished = useRef(false);
-  const view = q.data;
+  const session = useQuery({
+    queryKey: ['student', 'exam-session', attemptId, PAGE_EXAM_KEY],
+    queryFn: () => examApi.resume(attemptId),
+    staleTime: Infinity,
+    gcTime: Infinity,
+    refetchOnWindowFocus: false,
+    retry: (n, e) => isRetryable(e) && n < 4,
+  });
+  const open = session.data?.status === 'in_progress';
+  const view = useQuery({
+    queryKey: ['student', 'attempt', attemptId],
+    queryFn: async () => ({ ...(await api.get<AttemptView>(`/student/attempts/${attemptId}`)), receivedAt: performance.now() }),
+    enabled: open,
+    refetchOnWindowFocus: false,
+    staleTime: Infinity,
+    gcTime: 0,
+  });
 
   useEffect(() => {
-    if (view?.status === 'submitted') navigate(`/student/results/${attemptId}`, { replace: true });
-    if (view?.questions) setQuestions(view.questions);
-  }, [view, attemptId, navigate]);
+    const s = session.data;
+    if (!s || s.status === 'in_progress') return;
+    if (s.terminated) toast.error(s.reason ? `Your examination was ended: ${s.reason}` : 'Your examination was ended.');
+    navigate(`/student/results/${attemptId}`, { replace: true });
+  }, [session.data, attemptId, navigate]);
+  useEffect(() => {
+    if (view.data?.status === 'submitted') navigate(`/student/results/${attemptId}`, { replace: true });
+  }, [view.data, attemptId, navigate]);
 
-  const left = useCountdown(view?.deadlineAt, view?.serverNow);
-  const timed = Boolean(view?.durationMinutes) || (left !== null && left < 24 * 3600_000);
+  const error = session.error ?? view.error;
+  if (error) return <ErrorState message={errorMessage(error)} onRetry={() => (session.error ? session.refetch() : view.refetch())} />;
+  if (!view.data || view.data.status !== 'in_progress') return <Skeleton className="h-96" />;
+  return <ExamRunner key={view.dataUpdatedAt} view={view.data} reload={() => view.refetch()} />;
+}
 
-  const goToResult = useCallback(() => {
+const SAVE_LABEL: Record<SaveStatus, string> = { saved: 'All answers saved', saving: 'Saving…', retrying: 'Connection lost. Retrying…' };
+
+function ExamRunner({ view, reload }: { view: AttemptView & { receivedAt: number }; reload: () => void }) {
+  const attemptId = view.attemptId;
+  const navigate = useNavigate();
+  const qc = useQueryClient();
+  const sequential = view.navigationPolicy === 'sequential';
+  const one = sequential || view.displayMode === 'one';
+  const [questions, setQuestions] = useState<AttemptQuestion[]>(view.questions);
+  const [index, setIndex] = useState(Math.min(view.currentIndex, view.questions.length - 1));
+  const [saveStatus, setSaveStatus] = useState<SaveStatus>('saved');
+  const [unsaved, setUnsaved] = useState(0);
+  const [online, setOnline] = useState(typeof navigator === 'undefined' ? true : navigator.onLine);
+  const [checking, setChecking] = useState(false);
+  const [moving, setMoving] = useState(false);
+  const [confirmSubmit, setConfirmSubmit] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [warning, setWarning] = useState<ViolationResponse | null>(null);
+  const [violations, setViolations] = useState(view.violationCount);
+  const [sessionLost, setSessionLost] = useState(false);
+  const needsFullscreen = view.requireFullscreen && fullscreenSupported();
+  const [fullscreen, setFullscreen] = useState(() => isFullscreen());
+  const finished = useRef(false);
+  const autoSubmitting = useRef(false);
+  const wasFullscreen = useRef(isFullscreen());
+  const lastReport = useRef(0);
+  const left = useCountdown(view.remainingMs, view.receivedAt);
+
+  /* ------------------------------ Leaving ------------------------------ */
+
+  const finish = useCallback(() => {
+    if (finished.current) return;
     finished.current = true;
+    exitFullscreen();
     qc.invalidateQueries({ queryKey: ['student'] });
     qc.invalidateQueries({ queryKey: ['notifications'] }); // badge / level-up notifications
     navigate(`/student/results/${attemptId}`, { replace: true });
   }, [attemptId, navigate, qc]);
 
-  const submit = useCallback(async () => {
-    if (finished.current) return;
-    setSubmitting(true);
-    try {
-      const res = await api.post<{ rewards?: Rewards | null }>(`/student/attempts/${attemptId}/submit`);
-      // Rewards are computed by the server from the graded attempt; the client only displays them.
-      showRewards(res?.rewards);
-      goToResult();
-    } catch (e) {
-      toast.error(`${errorMessage(e, 'Submission failed')}. Your answers are saved; please try again.`);
-    } finally {
-      setSubmitting(false);
-      setConfirmSubmit(false);
-    }
-  }, [attemptId, goToResult]);
-
-  useEffect(() => {
-    if (left === 0 && view?.status === 'in_progress' && !finished.current) {
-      toast.message('Time is up. Submitting your answers.');
-      submit();
-    }
-  }, [left, view?.status, submit]);
-
-  const blocker = useBlocker(({ currentLocation, nextLocation }) => !finished.current && currentLocation.pathname !== nextLocation.pathname);
-  useEffect(() => {
-    const warn = (e: BeforeUnloadEvent) => {
-      if (!finished.current) e.preventDefault();
-    };
-    window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
-  }, []);
-
-  const saveAnswer = async (qid: string, selectedOptionId: string | null, lock = false) => {
-    setSaving((s) => new Set(s).add(qid));
-    try {
-      const res = await api.put<{ question: AttemptQuestion }>(`/student/attempts/${attemptId}/answers`, { questionId: qid, selectedOptionId, lock });
-      setQuestions((list) => list.map((x) => (x.qid === qid ? { ...x, ...res.question } : x)));
-      return true;
-    } catch (e) {
-      if (e instanceof ApiError && e.status === 410) {
-        toast.message(e.message);
-        goToResult();
-      } else toast.error(errorMessage(e, 'Your answer could not be saved. Check your connection.'));
-      return false;
-    } finally {
-      setSaving((s) => {
-        const n = new Set(s);
-        n.delete(qid);
-        return n;
-      });
-    }
-  };
-
-  const select = (qq: AttemptQuestion, optionId: string) => {
-    if (qq.locked) return;
-    setQuestions((list) => list.map((x) => (x.qid === qq.qid ? { ...x, selectedOptionId: optionId } : x)));
-    saveAnswer(qq.qid, optionId);
-  };
-
-  const check = async (qq: AttemptQuestion) => {
-    if (!qq.selectedOptionId) return;
-    setChecking(true);
-    await saveAnswer(qq.qid, qq.selectedOptionId, true);
-    setChecking(false);
-  };
-
-  if (q.error) return <ErrorState message={errorMessage(q.error)} onRetry={() => q.refetch()} />;
-  if (!view || !questions.length) return <Skeleton className="h-96" />;
-
-  const answered = questions.filter((x) => x.selectedOptionId).length;
-  const current = questions[index];
-  const one = view.displayMode === 'one';
-
-  const renderQuestion = (qq: AttemptQuestion, i: number) => (
-    <article key={qq.qid} className="surface p-5 sm:p-6" aria-labelledby={`qt-${qq.qid}`}>
-      <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[12.5px] text-ink-muted">
-        <span>Question {i + 1} of {questions.length} · {qq.topic}</span>
-        <span>{qq.marks} mark{qq.marks === 1 ? '' : 's'}{view.negativeMarking ? ` · −${view.negativeMarking} if wrong` : ''}</span>
-      </div>
-      <h2 id={`qt-${qq.qid}`} className="text-[17px] font-medium leading-snug sm:text-[18px]">{qq.question}</h2>
-      <OptionList q={qq} name={`q-${qq.qid}`} disabled={qq.locked} onSelect={(id) => select(qq, id)} />
-      {qq.feedback && <FeedbackPanel q={qq} feedback={qq.feedback} />}
-      <div className="mt-4 flex min-h-[20px] items-center justify-between gap-3">
-        <span className="text-[12.5px] text-ink-muted" aria-live="polite">
-          {saving.has(qq.qid) ? <span className="inline-flex items-center gap-1.5"><Loader2 className="h-3 w-3 animate-spin" /> Saving…</span> : qq.selectedOptionId ? (qq.locked ? 'Answer locked' : 'Saved') : ''}
-        </span>
-        {view.immediateFeedback && !qq.locked && (
-          <Button size="sm" variant="secondary" disabled={!qq.selectedOptionId || saving.has(qq.qid)} loading={checking} onClick={() => check(qq)}>Check answer</Button>
-        )}
-      </div>
-    </article>
+  /** Server answers that end or suspend the examination on this page. */
+  const handleFatal = useCallback(
+    (e: unknown) => {
+      if (finished.current) return;
+      if (e instanceof ApiError) {
+        if (e.status === 410) {
+          toast.message(e.message);
+          return finish();
+        }
+        if (e.code === 'EXAM_SESSION_REPLACED') return setSessionLost(true);
+        if (e.code === 'ATTEMPT_TERMINATED') {
+          toast.error(e.message);
+          return finish();
+        }
+        if (e.status === 409 && /already been submitted/.test(e.message)) return finish();
+      }
+      toast.error(errorMessage(e, 'That didn’t work. Please try again.'));
+    },
+    [finish],
   );
 
-  return (
-    <div className="mx-auto max-w-3xl">
-      <header className="sticky top-16 z-20 -mx-4 mb-5 border-b border-line bg-ivory/95 px-4 py-3 backdrop-blur sm:mx-0 sm:rounded-xl sm:border sm:bg-white sm:px-5">
-        <div className="flex items-center justify-between gap-3">
-          <div className="min-w-0">
-            <p className="truncate font-semibold">{view.title}</p>
-            <p className="text-[12.5px] text-ink-muted">{view.subjectName} · Attempt {view.attemptNumber} of {view.maxAttempts}</p>
-          </div>
-          {timed && left !== null && (
-            <span className={clsx('flex shrink-0 items-center gap-1.5 rounded-lg px-2.5 py-1 text-[14px] font-semibold tabular-nums', left < 60_000 ? 'bg-danger-50 text-danger' : left < 300_000 ? 'bg-warning-50 text-warning' : 'bg-forest-50 text-forest')} aria-label="Time remaining">
-              <Clock className="h-4 w-4" /> {fmtTime(left)}
-            </span>
+  /* ------------------------------ Autosave ----------------------------- */
+
+  type SaveResult = { stale: boolean; question: AttemptQuestion };
+  const onSaved = useRef<(qid: string, r: SaveResult, stillPending: boolean) => void>(() => undefined);
+  onSaved.current = (qid, r, stillPending) => {
+    // A newer local choice is still queued: keep showing it. Otherwise take the server's view
+    // (which also carries feedback, or the stored answer when this save was stale).
+    if (!stillPending) setQuestions((list) => list.map((x) => (x.qid === qid ? { ...x, ...r.question } : x)));
+  };
+  const onFatal = useRef(handleFatal);
+  onFatal.current = handleFatal;
+  const [saver] = useState(
+    () =>
+      new AnswerSaver<SaveResult>((job) => examApi.answer<SaveResult>(attemptId, { questionId: job.qid, selectedOptionId: job.selectedOptionId, seq: job.seq }), {
+        status: (s, n) => {
+          setSaveStatus(s);
+          setUnsaved(n);
+        },
+        saved: (qid, r, p) => onSaved.current(qid, r, p),
+        fatal: (e) => onFatal.current(e),
+      }),
+  );
+  useEffect(() => {
+    saver.activate();
+    const up = () => {
+      setOnline(true);
+      saver.flush();
+    };
+    const down = () => setOnline(false);
+    window.addEventListener('online', up);
+    window.addEventListener('offline', down);
+    return () => {
+      window.removeEventListener('online', up);
+      window.removeEventListener('offline', down);
+      saver.dispose();
+    };
+  }, [saver]);
+
+  const select = (q: AttemptQuestion, optionId: string) => {
+    if (q.locked || finished.current || sessionLost) return;
+    setQuestions((list) => list.map((x) => (x.qid === q.qid ? { ...x, selectedOptionId: optionId } : x)));
+    saver.enqueue(q.qid, optionId);
+  };
+
+  /** INSTANT feedback: lock the answer and show the server's verdict. */
+  const check = async (q: AttemptQuestion) => {
+    if (!q.selectedOptionId) return;
+    setChecking(true);
+    try {
+      await saver.drain();
+      const r = await examApi.answer<SaveResult>(attemptId, { questionId: q.qid, selectedOptionId: q.selectedOptionId, lock: true, seq: nextSeq() });
+      setQuestions((list) => list.map((x) => (x.qid === q.qid ? { ...x, ...r.question } : x)));
+    } catch (e) {
+      if (isRetryable(e)) toast.error('Couldn’t check your answer. Check your connection and try again.');
+      else handleFatal(e);
+    } finally {
+      setChecking(false);
+    }
+  };
+
+  const toggleReview = (q: AttemptQuestion) => {
+    const marked = !q.markedForReview;
+    setQuestions((list) => list.map((x) => (x.qid === q.qid ? { ...x, markedForReview: marked } : x)));
+    examApi.review(attemptId, q.qid, marked).catch((e) => {
+      setQuestions((list) => list.map((x) => (x.qid === q.qid ? { ...x, markedForReview: !marked } : x)));
+      if (isRetryable(e)) toast.error('Couldn’t save the review mark. Try again when you’re back online.');
+      else handleFatal(e);
+    });
+  };
+
+  /* ----------------------------- Navigation ---------------------------- */
+
+  const goTo = async (i: number) => {
+    if (i < 0 || i >= questions.length || i === index) return;
+    if (!sequential) {
+      setIndex(i);
+      examApi.navigate(attemptId, i).catch((e) => !isRetryable(e) && handleFatal(e)); // position only, for recovery
+      return;
+    }
+    if (i !== index + 1) return;
+    setMoving(true);
+    try {
+      // The current answer must reach the server before the question closes.
+      if (!(await saver.drain())) throw new ApiError(503, 'SERVER_UNAVAILABLE', 'Your answer isn’t saved yet.');
+      await examApi.navigate(attemptId, i);
+      setIndex(i);
+    } catch (e) {
+      if (isRetryable(e)) toast.error('Can’t move on until your answer is saved. Check your connection.');
+      else handleFatal(e);
+    } finally {
+      setMoving(false);
+    }
+  };
+
+  /* ----------------------------- Submission ---------------------------- */
+
+  const submit = useCallback(
+    async (auto: boolean) => {
+      if (finished.current) return;
+      setSubmitting(true);
+      const saved = await saver.drain(auto ? 4000 : 6000);
+      if (!saved && !auto) {
+        setSubmitting(false);
+        setConfirmSubmit(false);
+        toast.error('Some answers aren’t saved yet. Check your connection; we’ll keep retrying.');
+        return;
+      }
+      for (let tries = 0; tries < (auto ? 5 : 1); tries++) {
+        try {
+          const res = await examApi.submit<{ rewards?: Rewards | null }>(attemptId);
+          // Rewards and scores are computed by the server from the graded attempt; the client only displays them.
+          showRewards(res?.rewards);
+          return finish();
+        } catch (e) {
+          if (!isRetryable(e)) {
+            setSubmitting(false);
+            return handleFatal(e);
+          }
+          if (auto) await new Promise((r) => setTimeout(r, 1500 * (tries + 1)));
+        }
+      }
+      setSubmitting(false);
+      setConfirmSubmit(false);
+      // The server closes overdue attempts on its own, so nothing is lost if this keeps failing.
+      toast.error(auto ? 'Time is up. We’ll submit your saved answers as soon as the connection returns.' : 'Submission failed. Your answers are saved; please try again.');
+    },
+    [attemptId, finish, handleFatal, saver],
+  );
+
+  useEffect(() => {
+    if (left === 0 && !finished.current && !autoSubmitting.current) {
+      autoSubmitting.current = true;
+      toast.message('Time is up. Submitting your answers.');
+      void submit(true);
+    }
+  }, [left, submit]);
+
+  /* ------------------------------ Security ----------------------------- */
+
+  const report = useCallback(
+    async (type: ViolationType, detail?: string) => {
+      if (finished.current || sessionLost) return;
+      // One incident often fires several events (blur + visibilitychange); the server also de-duplicates.
+      if (Date.now() - lastReport.current < 1500) return;
+      lastReport.current = Date.now();
+      try {
+        const r = await examApi.violation(attemptId, type, detail);
+        if (r.terminated) {
+          toast.error(r.message);
+          return finish();
+        }
+        if (r.recorded && r.violationCount > violations) setWarning(r);
+        setViolations(r.violationCount);
+      } catch (e) {
+        if (!isRetryable(e)) handleFatal(e);
+      }
+    },
+    [attemptId, finish, handleFatal, sessionLost, violations],
+  );
+  const reportRef = useRef(report);
+  reportRef.current = report;
+
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') void reportRef.current('VISIBILITY_HIDDEN');
+    };
+    const onBlur = () => {
+      // When the page is hidden, the visibility event already covers it.
+      setTimeout(() => {
+        if (document.visibilityState === 'visible' && !document.hasFocus()) void reportRef.current('TAB_SWITCH', 'Window lost focus');
+      }, 50);
+    };
+    const onFullscreen = () => {
+      const now = isFullscreen();
+      setFullscreen(now);
+      if (now) wasFullscreen.current = true;
+      else if (wasFullscreen.current && !finished.current) void reportRef.current('FULLSCREEN_EXIT');
+    };
+    const onUnload = (e: BeforeUnloadEvent) => {
+      // Browsers show their own generic prompt; a reload is detected and handled by the server on return.
+      if (!finished.current) e.preventDefault();
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('blur', onBlur);
+    document.addEventListener('fullscreenchange', onFullscreen);
+    document.addEventListener('webkitfullscreenchange', onFullscreen);
+    window.addEventListener('beforeunload', onUnload);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('blur', onBlur);
+      document.removeEventListener('fullscreenchange', onFullscreen);
+      document.removeEventListener('webkitfullscreenchange', onFullscreen);
+      window.removeEventListener('beforeunload', onUnload);
+    };
+  }, []);
+
+  // In-app navigation, including the browser Back button (a POP), is held while the examination runs.
+  const lastAction = useRef<string>('PUSH');
+  const blocker = useBlocker(({ currentLocation, nextLocation, historyAction }) => {
+    const leaving = !finished.current && (currentLocation.pathname !== nextLocation.pathname || currentLocation.search !== nextLocation.search);
+    if (leaving) lastAction.current = historyAction;
+    return leaving;
+  });
+  useEffect(() => {
+    if (blocker.state === 'blocked') void reportRef.current(lastAction.current === 'POP' ? 'BACK_NAVIGATION' : 'NAVIGATION_AWAY');
+  }, [blocker.state]);
+
+  const reclaim = async () => {
+    try {
+      const s = await examApi.resume(attemptId);
+      if (s.status !== 'in_progress') {
+        if (s.terminated) toast.error(s.reason ?? 'Your examination was ended.');
+        return finish();
+      }
+      setSessionLost(false);
+      reload();
+    } catch (e) {
+      toast.error(errorMessage(e));
+    }
+  };
+
+  /* -------------------------------- View ------------------------------- */
+
+  const answered = questions.filter((x) => x.selectedOptionId).length;
+  const reviewCount = questions.filter((x) => x.markedForReview).length;
+  const current = questions[index];
+  const terminatePolicy = view.violationPolicy === 'TERMINATE_ATTEMPT';
+  const blockedByFullscreen = needsFullscreen && !fullscreen;
+
+  const renderQuestion = (q: AttemptQuestion, i: number) => {
+    const frozen = q.locked || (sequential && i !== index);
+    return (
+      <article key={q.qid} id={`exam-q-${i}`} className="surface scroll-mt-28 p-5 sm:p-6" aria-labelledby={`qt-${q.qid}`}>
+        <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[12.5px] text-ink-muted">
+          <span>Question {i + 1} of {questions.length} · {q.topic}</span>
+          <span>{q.marks} mark{q.marks === 1 ? '' : 's'}{view.negativeMarking ? ` · −${view.negativeMarking} if wrong` : ''}</span>
+        </div>
+        <h2 id={`qt-${q.qid}`} className="text-[17px] font-medium leading-snug sm:text-[18px]">{q.question}</h2>
+        <OptionList q={q} name={`q-${q.qid}`} disabled={frozen} onSelect={(id) => select(q, id)} />
+        {q.feedback && <FeedbackPanel q={q} feedback={q.feedback} />}
+        <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+          {!sequential ? (
+            <button type="button" onClick={() => toggleReview(q)} aria-pressed={Boolean(q.markedForReview)} className={clsx('inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-[13px] font-medium', q.markedForReview ? 'border-gold-600/40 bg-gold-50 text-gold-600' : 'border-line bg-white text-ink-soft hover:text-forest')}>
+              <Bookmark className={clsx('h-3.5 w-3.5', q.markedForReview && 'fill-current')} /> {q.markedForReview ? 'Marked for review' : 'Mark for review'}
+            </button>
+          ) : <span />}
+          {view.immediateFeedback && !q.locked && (
+            <Button size="sm" variant="secondary" disabled={!q.selectedOptionId || frozen} loading={checking} onClick={() => check(q)}>Check answer</Button>
           )}
         </div>
-        <div className="mt-2.5 flex items-center gap-3">
+      </article>
+    );
+  };
+
+  return (
+    // Covers the portal's navigation: only the examination is on screen.
+    <div className="fixed inset-0 z-[45] flex flex-col bg-ivory" role="region" aria-label="Examination">
+      <header className="border-b border-line bg-white px-4 py-3 sm:px-6">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-3">
+          <div className="min-w-0">
+            <p className="truncate font-semibold">{view.title}</p>
+            <p className="truncate text-[12.5px] text-ink-muted">{view.subjectName} · Attempt {view.attemptNumber} of {view.maxAttempts}</p>
+          </div>
+          <div className="flex shrink-0 items-center gap-2 sm:gap-3">
+            <span className={clsx('hidden items-center gap-1.5 text-[12.5px] sm:inline-flex', saveStatus === 'retrying' || !online ? 'text-danger' : 'text-ink-muted')} aria-live="polite">
+              {saveStatus === 'saving' ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : saveStatus === 'retrying' || !online ? <CloudOff className="h-3.5 w-3.5" /> : <CheckCircle2 className="h-3.5 w-3.5 text-success" />}
+              {!online && unsaved ? `Offline · ${unsaved} unsaved` : SAVE_LABEL[saveStatus]}
+            </span>
+            <span className={clsx('flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[14px] font-semibold tabular-nums', left < 60_000 ? 'bg-danger-50 text-danger' : left < 300_000 ? 'bg-warning-50 text-warning' : 'bg-forest-50 text-forest')} role="timer" aria-label="Time remaining">
+              <Clock className="h-4 w-4" /> {fmtTime(left)}
+            </span>
+            <Button variant="gold" size="sm" onClick={() => setConfirmSubmit(true)} disabled={submitting}>Submit</Button>
+          </div>
+        </div>
+        <div className="mx-auto mt-2.5 flex max-w-6xl items-center gap-3">
           <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-line" role="progressbar" aria-valuemin={0} aria-valuemax={questions.length} aria-valuenow={answered} aria-label="Questions answered">
             <div className="h-full rounded-full bg-forest transition-all" style={{ width: `${(answered / questions.length) * 100}%` }} />
           </div>
           <span className="shrink-0 text-[12.5px] tabular-nums text-ink-muted">{answered}/{questions.length} answered</span>
         </div>
+        <p className="mx-auto mt-1 max-w-6xl text-[12px] text-ink-muted sm:hidden" aria-hidden>{!online && unsaved ? `Offline · ${unsaved} unsaved` : SAVE_LABEL[saveStatus]}</p>
       </header>
 
-      {view.immediateFeedback && <div className="mb-4"><Notice tone="forest">Select an answer and choose <strong>Check answer</strong> to see feedback. Checked answers can’t be changed.</Notice></div>}
-
-      {one ? (
-        <>
-          {renderQuestion(current, index)}
-          <nav className="mt-4 flex items-center justify-between gap-3" aria-label="Question navigation">
-            <Button variant="secondary" icon={ChevronLeft} disabled={index === 0} onClick={() => setIndex(index - 1)}>Previous</Button>
-            {index < questions.length - 1 ? (
-              <Button onClick={() => setIndex(index + 1)}>Next <ChevronRight className="h-4 w-4" /></Button>
-            ) : (
-              <Button variant="gold" onClick={() => setConfirmSubmit(true)}>Finish & submit</Button>
-            )}
-          </nav>
-          <div className="mt-6 flex flex-wrap gap-1.5" aria-label="Jump to question">
-            {questions.map((x, i) => (
-              <button
-                key={x.qid}
-                onClick={() => setIndex(i)}
-                aria-current={i === index ? 'step' : undefined}
-                aria-label={`Question ${i + 1}${x.selectedOptionId ? ', answered' : ''}`}
-                className={clsx('h-9 w-9 rounded-md border text-[13px] tabular-nums', i === index ? 'border-forest bg-forest text-white' : x.feedback ? (x.feedback.isCorrect ? 'border-success/40 bg-success-50 text-success' : 'border-danger/30 bg-danger-50 text-danger') : x.selectedOptionId ? 'border-forest-500/40 bg-forest-50 text-forest' : 'border-line bg-white text-ink-soft')}
-              >
-                {i + 1}
-              </button>
-            ))}
+      <div className="flex-1 overflow-y-auto">
+        {blockedByFullscreen ? (
+          <div className="mx-auto mt-16 max-w-md px-4 text-center">
+            <Maximize className="mx-auto h-10 w-10 text-forest" aria-hidden />
+            <h2 className="mt-4 font-display text-[22px] font-semibold">Full screen is required</h2>
+            <p className="mt-2 text-[14.5px] text-ink-soft">This examination must be taken in full screen. The timer is still running.{terminatePolicy ? ' Leaving full screen counts as a violation.' : ''}</p>
+            <Button className="mt-6" size="lg" icon={Maximize} onClick={() => void enterFullscreen()}>Return to full screen</Button>
           </div>
-        </>
-      ) : (
-        <div className="space-y-4">
-          {questions.map(renderQuestion)}
-          <div className="flex justify-end"><Button variant="gold" size="lg" onClick={() => setConfirmSubmit(true)}>Finish & submit</Button></div>
-        </div>
-      )}
+        ) : (
+          <div className="mx-auto grid max-w-6xl gap-5 px-4 py-5 sm:px-6 lg:grid-cols-[minmax(0,1fr)_260px]">
+            <main className="min-w-0 space-y-4">
+              {sequential && <Notice tone="forest">Questions are answered in order. When you move on, you can’t return to earlier questions.</Notice>}
+              {view.immediateFeedback && <Notice tone="forest">Select an answer and choose <strong>Check answer</strong> to see feedback. Checked answers can’t be changed.</Notice>}
+              {one ? (
+                <>
+                  {renderQuestion(current, index)}
+                  <nav className="flex items-center justify-between gap-3" aria-label="Question navigation">
+                    {!sequential ? <Button variant="secondary" icon={ChevronLeft} disabled={index === 0} onClick={() => goTo(index - 1)}>Previous</Button> : <span />}
+                    {index < questions.length - 1 ? (
+                      <Button loading={moving} onClick={() => goTo(index + 1)}>{sequential ? 'Save & next' : 'Next'} <ChevronRight className="h-4 w-4" /></Button>
+                    ) : (
+                      <Button variant="gold" onClick={() => setConfirmSubmit(true)}>Finish & submit</Button>
+                    )}
+                  </nav>
+                </>
+              ) : (
+                questions.map(renderQuestion)
+              )}
+            </main>
+
+            <aside className="space-y-4 lg:sticky lg:top-5 lg:self-start">
+              <section className="surface p-4" aria-label="Question palette">
+                <p className="mb-3 text-[13px] font-semibold">Questions</p>
+                <div className="grid grid-cols-6 gap-1.5 sm:grid-cols-10 lg:grid-cols-5">
+                  {questions.map((x, i) => {
+                    const reachable = !sequential || i === index;
+                    return (
+                      <button
+                        key={x.qid}
+                        type="button"
+                        disabled={!reachable}
+                        onClick={() => (one ? goTo(i) : document.getElementById(`exam-q-${i}`)?.scrollIntoView({ behavior: 'smooth' }))}
+                        aria-current={one && i === index ? 'step' : undefined}
+                        aria-label={`Question ${i + 1}: ${x.selectedOptionId ? 'answered' : 'not answered'}${x.markedForReview ? ', marked for review' : ''}`}
+                        className={clsx(
+                          'relative h-9 rounded-md border text-[13px] tabular-nums disabled:cursor-not-allowed disabled:opacity-60',
+                          one && i === index ? 'border-forest bg-forest text-white' : x.feedback ? (x.feedback.isCorrect ? 'border-success/40 bg-success-50 text-success' : 'border-danger/30 bg-danger-50 text-danger') : x.selectedOptionId ? 'border-forest-500/40 bg-forest-50 text-forest' : 'border-line bg-white text-ink-soft',
+                        )}
+                      >
+                        {i + 1}
+                        {x.markedForReview && <span className="absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full border border-white bg-gold-600" aria-hidden />}
+                      </button>
+                    );
+                  })}
+                </div>
+                <ul className="mt-3 space-y-1 text-[12px] text-ink-muted">
+                  <li className="flex items-center gap-2"><span className="h-3 w-3 rounded-sm border border-forest-500/40 bg-forest-50" /> Answered ({answered})</li>
+                  <li className="flex items-center gap-2"><span className="h-3 w-3 rounded-sm border border-line bg-white" /> Not answered ({questions.length - answered})</li>
+                  {!sequential && <li className="flex items-center gap-2"><span className="h-2.5 w-2.5 rounded-full bg-gold-600" /> Marked for review ({reviewCount})</li>}
+                </ul>
+              </section>
+              <section className="surface p-4 text-[12.5px] text-ink-muted">
+                <p className="flex items-center gap-1.5 font-semibold text-ink"><ShieldAlert className="h-4 w-4 text-warning" /> Examination rules</p>
+                <p className="mt-1.5">Switching tabs, leaving the page{view.requireFullscreen ? ', leaving full screen' : ''} or going back are recorded.</p>
+                {terminatePolicy && <p className="mt-1">The examination ends after {view.violationLimit} violation{view.violationLimit === 1 ? '' : 's'}. Recorded: <strong className="text-ink">{violations}</strong>.</p>}
+              </section>
+            </aside>
+          </div>
+        )}
+      </div>
 
       <ConfirmDialog
         open={confirmSubmit}
         onClose={() => setConfirmSubmit(false)}
-        onConfirm={submit}
+        onConfirm={() => void submit(false)}
         loading={submitting}
-        title="Submit your answers?"
+        title="Submit your examination?"
         confirmLabel="Submit"
-        message={answered < questions.length ? `You have ${questions.length - answered} unanswered question${questions.length - answered === 1 ? '' : 's'}. Unanswered questions score zero.` : 'You’ve answered every question. You can’t change answers after submitting.'}
+        message={
+          <>
+            <p>{answered < questions.length ? `You have ${questions.length - answered} unanswered question${questions.length - answered === 1 ? '' : 's'}. Unanswered questions score zero.` : 'You’ve answered every question.'}</p>
+            {reviewCount > 0 && <p className="mt-1.5">{reviewCount} question{reviewCount === 1 ? ' is' : 's are'} marked for review.</p>}
+            <p className="mt-1.5">You can’t change answers after submitting.</p>
+          </>
+        }
       />
       <ConfirmDialog
         open={blocker.state === 'blocked'}
         onClose={() => blocker.reset?.()}
         onConfirm={() => blocker.proceed?.()}
-        title="Leave this quiz?"
+        title="Leave the examination?"
+        tone="danger"
         confirmLabel="Leave"
-        message={`Your answers are saved and you can resume later${timed ? ', but the timer keeps running' : ''}. The quiz is not submitted until you choose Submit.`}
+        message={`This attempt was recorded. Your answers are saved but the timer keeps running, and the examination is not submitted until you choose Submit.${terminatePolicy ? ' Repeated attempts to leave end the examination.' : ''}`}
       />
+      <Modal
+        open={Boolean(warning)}
+        onClose={() => setWarning(null)}
+        title="Examination warning"
+        size="sm"
+        footer={<Button onClick={() => { setWarning(null); if (needsFullscreen && !isFullscreen()) void enterFullscreen(); }}>Return to examination</Button>}
+      >
+        <p className="flex items-start gap-2 text-[14.5px] text-ink-soft"><AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-warning" /> {warning?.message}</p>
+      </Modal>
+      <Modal open={sessionLost} onClose={() => undefined} title="Examination opened elsewhere" size="sm" footer={<Button onClick={reclaim}>Continue in this window</Button>}>
+        <p className="text-[14.5px] text-ink-soft">
+          This examination is now open in another window or tab, so this one can no longer save answers.
+          {view.recoveryPolicy === 'TERMINATE_ON_REFRESH' ? ' This examination does not allow recovery: continuing here ends the attempt and submits your saved answers.' : ' You can continue here; the other window will stop saving.'}
+        </p>
+      </Modal>
     </div>
   );
 }

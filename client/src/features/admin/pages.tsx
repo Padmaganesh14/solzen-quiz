@@ -334,7 +334,7 @@ export function AiUsagePage() {
   if (q.error) return <ErrorState message={errorMessage(q.error)} onRetry={() => q.refetch()} />;
   return (
     <>
-      <PageHeader title="AI & cache" description="Generation volume, quiz-cache effectiveness and estimated OpenAI spend. Answer grading never uses AI." />
+      <PageHeader title="AI & cache" description="Generation volume, quiz-cache effectiveness and estimated AI spend. Answer grading never uses AI." />
       <div className="space-y-6">
         <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
           <StatCard label="Requests (30 days)" value={num(d?.last30.requests)} icon={Bot} loading={q.isLoading} />

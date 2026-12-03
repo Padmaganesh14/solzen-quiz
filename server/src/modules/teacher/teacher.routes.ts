@@ -53,7 +53,7 @@ teacherRouter.get(
         .map((s) => ({ id: s._id.toString(), name: s.name, mine: subjectIds.includes(s._id.toString()) }))
         .sort((x, y) => Number(y.mine) - Number(x.mine)),
       aiConfigured: generator().configured,
-      aiProvider: generator().model === 'mock-generator' ? 'mock' : 'openai',
+      aiProvider: generator().provider,
     });
   }),
 );
@@ -274,6 +274,13 @@ const quizView = (q: Record<string, any>, extra: Record<string, unknown> = {}) =
   immediateFeedback: q.immediateFeedback,
   showCorrectAnswers: q.showCorrectAnswers,
   displayMode: q.displayMode,
+  // Quizzes saved before examination mode have no exam fields: report the effective defaults.
+  passingPercentage: q.passingPercentage === undefined ? null : q.passingPercentage,
+  navigationPolicy: q.navigationPolicy ?? 'free',
+  requireFullscreen: q.requireFullscreen ?? false,
+  violationPolicy: q.violationPolicy ?? 'WARNING_ONLY',
+  violationLimit: q.violationLimit ?? 3,
+  recoveryPolicy: q.recoveryPolicy ?? 'ALLOW_RESUME',
   status: q.status,
   hasUnpublishedChanges: q.hasUnpublishedChanges,
   latestVersion: q.latestVersion,
@@ -463,6 +470,12 @@ teacherRouter.post(
             immediateFeedback: quiz.immediateFeedback,
             showCorrectAnswers: quiz.showCorrectAnswers,
             displayMode: quiz.displayMode,
+            passingPercentage: quiz.passingPercentage,
+            navigationPolicy: quiz.navigationPolicy,
+            requireFullscreen: quiz.requireFullscreen,
+            violationPolicy: quiz.violationPolicy,
+            violationLimit: quiz.violationLimit,
+            recoveryPolicy: quiz.recoveryPolicy,
             questions: quiz.questions.map((q) => q.toObject()),
             totalMarks: quiz.questions.reduce((s, q) => s + q.marks, 0),
           },
@@ -503,17 +516,24 @@ teacherRouter.post(
     const { ctx, quiz } = await ownQuiz(req);
     if (quiz.status !== 'published' || !quiz.latestVersionId) throw badRequest('Publish the quiz before assigning it');
     const classId = new Types.ObjectId(req.body.classId);
-    const klass = await assertTeachesClass(ctx.institutionId, ctx.userId, classId);
+    const klass = await assertTeachesClass(ctx.institutionId, ctx.userId, classId, { requireActive: true });
+    // Recipients: active students enrolled in this class of this institution — never anyone else.
     const enrolled = await Enrollment.find({ institutionId: ctx.institutionId, classId }).distinct('studentId');
-    const activeIds = await User.find({ _id: { $in: enrolled }, status: 'active' }).distinct('_id');
+    const activeIds = await User.find({ _id: { $in: enrolled }, institutionId: ctx.institutionId, role: 'student', status: 'active' }).distinct('_id');
     let studentIds = activeIds as Types.ObjectId[];
-    const selected = req.body.studentIds as string[] | undefined;
-    if (selected?.length) {
+    const selected = req.body.studentIds?.length ? [...new Set(req.body.studentIds as string[])] : undefined;
+    if (selected) {
       const allowed = new Set(studentIds.map(String));
       if (!selected.every((s) => allowed.has(s))) throw badRequest('Some selected students are not active members of this class');
       studentIds = selected.map((s) => new Types.ObjectId(s));
     }
     if (!studentIds.length) throw badRequest('This class has no active students to assign');
+    // No duplicates: students who already have an open (scheduled or running) assignment of this quiz are skipped.
+    const open = await QuizAssignment.find({ institutionId: ctx.institutionId, quizId: quiz._id, closedAt: null, dueAt: { $gt: new Date() }, studentIds: { $in: studentIds } }).select('studentIds').lean();
+    const already = new Set(open.flatMap((a) => a.studentIds.map(String)));
+    const skipped = studentIds.filter((s) => already.has(s.toString())).length;
+    studentIds = studentIds.filter((s) => !already.has(s.toString()));
+    if (!studentIds.length) throw conflict(skipped === 1 ? 'This student already has this quiz assigned and open.' : 'These students already have this quiz assigned and open. Close the existing assignment first, or choose other students.');
     const assignment = await QuizAssignment.create({
       institutionId: ctx.institutionId,
       quizId: quiz._id,
@@ -521,7 +541,7 @@ teacherRouter.post(
       teacherId: ctx.userId,
       classId,
       studentIds,
-      wholeClass: !selected?.length,
+      wholeClass: !selected && skipped === 0,
       title: quiz.title,
       subjectName: quiz.subjectName,
       startAt: req.body.startAt,
@@ -529,7 +549,7 @@ teacherRouter.post(
     });
     await notify(studentIds, { institutionId: ctx.institutionId, type: 'quiz.assigned', title: `New quiz: ${quiz.title}`, body: `Due ${new Date(req.body.dueAt).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })}`, link: `/student/quizzes/${assignment._id}` });
     await audit(req, { action: 'quiz.assigned', targetType: 'QuizAssignment', targetId: assignment._id, summary: `Assigned ${quiz.title} to ${klass.name} (${studentIds.length} students)` });
-    ok(res, { id: assignment._id.toString() }, 201);
+    ok(res, { id: assignment._id.toString(), assigned: studentIds.length, skipped }, 201);
   }),
 );
 
@@ -585,7 +605,10 @@ teacherRouter.get(
   ah(async (req, res) => {
     const ctx = tenantOf(req);
     const classes = await teacherClasses(ctx.institutionId, ctx.userId);
-    const classFilter = typeof req.query.classId === 'string' && classes.some((c) => c._id.toString() === req.query.classId) ? [new Types.ObjectId(req.query.classId)] : classes.map((c) => c._id);
+    const wanted = typeof req.query.classId === 'string' && req.query.classId ? req.query.classId : null;
+    // A class the teacher doesn't teach is "not found" — never a silent fallback to all their students.
+    if (wanted && !classes.some((c) => c._id.toString() === wanted)) throw notFound('Class not found');
+    const classFilter = wanted ? [new Types.ObjectId(wanted)] : classes.map((c) => c._id);
     const enrollments = await Enrollment.find({ institutionId: ctx.institutionId, classId: { $in: classFilter } }).lean();
     const ids = [...new Set(enrollments.map((e) => e.studentId.toString()))].map((s) => new Types.ObjectId(s));
     const [students, summaries] = await Promise.all([
@@ -676,7 +699,9 @@ teacherRouter.get(
       const bestPct = done.length ? Math.max(...done.map((x) => x.percentage)) : null;
       const bestAttempt = done.find((x) => x.percentage === bestPct);
       const state = done.length ? 'completed' : mine.some((x) => x.status === 'in_progress') ? 'in_progress' : a.closedAt || a.dueAt < new Date() ? 'missed' : 'not_started';
-      return { studentId: s._id.toString(), fullName: s.fullName, username: s.username, attempts: done.length, best: bestPct, score: bestAttempt?.score, maxScore: version.totalMarks, lastSubmittedAt: done[0]?.submittedAt, status: state };
+      // Examination integrity: violations across all attempts, and whether any attempt was ended by policy.
+      const violations = mine.reduce((n, x) => n + (x.violationCount ?? 0), 0);
+      return { studentId: s._id.toString(), fullName: s.fullName, username: s.username, attempts: done.length, best: bestPct, score: bestAttempt?.score, maxScore: version.totalMarks, lastSubmittedAt: done[0]?.submittedAt, status: state, passed: bestAttempt?.passed ?? null, violations, terminated: done.some((x) => x.terminated) };
     });
     const bests = studentRows.map((r) => r.best).filter((b): b is number => b !== null);
 
@@ -715,6 +740,19 @@ teacherRouter.get(
         lowest: bests.length ? Math.min(...bests) : null,
       },
       students: studentRows,
+      // Server-timestamped examination events, newest attempts first.
+      integrity: attempts
+        .filter((x) => (x.violations?.length ?? 0) > 0 || x.terminated)
+        .map((x) => ({
+          attemptId: x._id.toString(),
+          studentId: x.studentId.toString(),
+          fullName: students.find((s) => s._id.equals(x.studentId))?.fullName,
+          attemptNumber: x.attemptNumber,
+          violationCount: x.violationCount ?? 0,
+          terminated: Boolean(x.terminated),
+          terminationReason: x.terminationReason ?? null,
+          events: (x.violations ?? []).map((e) => ({ type: e.type, at: e.at, counted: e.counted !== false, detail: e.detail })),
+        })),
       questions: questionStats,
       frequentlyMissed: questionStats.filter((q) => q.correctRate !== null && q.correctRate < 60).sort((x, y) => (x.correctRate ?? 0) - (y.correctRate ?? 0)).slice(0, 5),
       topics: [...topicMap.entries()].map(([name, v]) => ({ name, accuracy: v.total ? (v.correct / v.total) * 100 : 0, correct: v.correct, total: v.total })).sort((x, y) => x.accuracy - y.accuracy),

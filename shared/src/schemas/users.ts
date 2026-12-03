@@ -78,13 +78,25 @@ export const updateMemberSchema = z.object({
   status: accountStatusSchema.exclude(['invited']).optional(),
 });
 
-export const classSchema = z.object({
+const classFields = {
   name: z.string().trim().min(1).max(80),
   gradeLevel: z.string().trim().max(40).optional(),
   academicYear: z.string().trim().max(20).optional(),
-  subjectIds: z.array(objectIdSchema).max(50).default([]),
-  teacherIds: z.array(objectIdSchema).max(50).default([]),
+  subjectIds: z.array(objectIdSchema).max(50),
+  teacherIds: z.array(objectIdSchema).max(50),
+};
+
+export const classSchema = z.object({
+  ...classFields,
+  subjectIds: classFields.subjectIds.default([]),
+  teacherIds: classFields.teacherIds.default([]),
 });
+
+/**
+ * Partial class update. Deliberately has no defaults: `classSchema.partial()` would still apply
+ * `default([])`, so archiving or renaming a class would silently remove all its teachers and subjects.
+ */
+export const classUpdateSchema = z.object(classFields).partial().extend({ status: z.enum(['active', 'archived']).optional() });
 
 export const subjectSchema = z.object({
   name: z.string().trim().min(1).max(80),

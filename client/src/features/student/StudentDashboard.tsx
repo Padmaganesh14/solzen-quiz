@@ -9,8 +9,10 @@ import { Badge, Button, EmptyState, ErrorState, Skeleton } from '@/components/ui
 import { api, errorMessage } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
 import { formatDate, formatDateTime } from '@/lib/format';
+import type { MasteryRow } from '@portal/shared';
 import type { Progress } from '@/features/common/ProgressView';
-import { GamificationStrip } from './gamification';
+import { MasteryList } from '@/features/common/Mastery';
+import { GamificationStrip, MissionsPanel, useGamification } from './gamification';
 import { LearningStrip } from './learning';
 
 /* --------------------------------- Data ---------------------------------- */
@@ -41,6 +43,13 @@ function relativeDue(iso: string) {
   if (h < 24) return `Due in ${h} hour${h === 1 ? '' : 's'}`;
   const d = Math.round(ms / DAY);
   return d === 1 ? 'Due tomorrow' : `Due in ${d} days`;
+}
+
+/** "3h 20m", "45m" or "0m". */
+function formatStudy(seconds: number) {
+  const m = Math.round(seconds / 60);
+  const h = Math.floor(m / 60);
+  return h ? `${h}h ${m % 60}m` : `${m}m`;
 }
 
 function greeting(now = new Date()) {
@@ -349,7 +358,7 @@ const STATUS_BADGE: Record<string, { label: string; tone: 'gold' | 'warning' | '
   in_progress: { label: 'In progress', tone: 'warning' },
 };
 
-function DeadlineList({ items }: { items: QuizItem[] }) {
+function DeadlineList({ items, upcoming }: { items: QuizItem[]; upcoming: QuizItem[] }) {
   return (
     <section className="surface shadow-card lg:col-span-2">
       <header className="flex items-center justify-between px-5 pb-2 pt-4">
@@ -377,6 +386,8 @@ function DeadlineList({ items }: { items: QuizItem[] }) {
                     <p className="truncate text-[12.5px] text-ink-muted">
                       {q.subjectName} · {q.questionCount} questions{q.durationMinutes ? ` · ${q.durationMinutes} min` : ''}
                     </p>
+                    {/* On narrow screens the due date moves under the title instead of disappearing. */}
+                    <p className={clsx('truncate text-[12.5px] font-medium sm:hidden', soon ? 'text-gold-600' : 'text-ink-soft')}>{relativeDue(q.dueAt)} · {formatDateTime(q.dueAt)}</p>
                   </div>
                   <div className="hidden shrink-0 text-right sm:block">
                     <p className={clsx('text-[13px] font-medium', soon ? 'text-gold-600' : 'text-ink-soft')}>{relativeDue(q.dueAt)}</p>
@@ -392,6 +403,49 @@ function DeadlineList({ items }: { items: QuizItem[] }) {
       ) : (
         <EmptyState icon={CheckCircle2} title="You’re all caught up" description="New quizzes from your teachers will appear here." />
       )}
+      {upcoming.length > 0 && (
+        <div className="border-t border-line px-5 py-3">
+          <p className="mb-1.5 text-[13px] font-semibold text-ink">Opening soon</p>
+          <ul className="space-y-1">
+            {upcoming.slice(0, 3).map((q) => (
+              <li key={q.id}>
+                <Link to={`/student/quizzes/${q.id}`} className="flex items-center justify-between gap-3 rounded-md py-1 text-[13px] hover:text-forest">
+                  <span className="min-w-0 truncate text-ink-soft">{q.title}{q.durationMinutes ? ` · ${q.durationMinutes} min` : ''}</span>
+                  <span className="shrink-0 tabular-nums text-ink-muted">Opens {formatDateTime(q.startAt)}</span>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </section>
+  );
+}
+
+/** Topic mastery from graded quizzes: the topics that most need work first. */
+function MasteryCard({ className }: { className?: string }) {
+  const q = useQuery({ queryKey: ['student', 'mastery'], queryFn: () => api.get<{ items: MasteryRow[]; weakTopics: MasteryRow[] }>('/student/mastery') });
+  const rows = q.data?.items.filter((r) => r.answered > 0) ?? [];
+  const mastered = rows.filter((r) => r.level === 'mastered').length;
+  const focus = [...rows].sort((a, b) => a.mastery - b.mastery).slice(0, 4);
+  return (
+    <section className={clsx('surface flex flex-col shadow-card', className)}>
+      <header className="flex items-start justify-between gap-3 px-5 pb-2 pt-4">
+        <div className="min-w-0">
+          <h2 className="text-[15px] font-semibold">Topic mastery</h2>
+          <p className="mt-0.5 text-[13px] text-ink-muted">
+            {rows.length ? `${mastered} of ${rows.length} topics mastered · weakest first` : 'From your graded quizzes'}
+          </p>
+        </div>
+        <Link to="/student/progress" className="shrink-0 text-[13px] font-medium text-forest hover:underline">Progress</Link>
+      </header>
+      <div className="px-5 pb-4">
+        {q.isLoading ? <Skeleton className="h-40" /> : q.error ? (
+          <ErrorState message={errorMessage(q.error)} onRetry={() => q.refetch()} />
+        ) : (
+          <MasteryList rows={focus} />
+        )}
+      </div>
     </section>
   );
 }
@@ -447,6 +501,11 @@ export function StudentDashboard() {
   const { user } = useAuth();
   const overview = useQuery({ queryKey: ['student', 'overview'], queryFn: () => api.get<Overview>('/student/overview') });
   const progressQ = useQuery({ queryKey: ['student', 'progress'], queryFn: () => api.get<{ progress: Progress }>('/student/progress') });
+  // Same query as My quizzes; used for the quizzes that have not opened yet.
+  const quizzesQ = useQuery({ queryKey: ['student', 'quizzes'], queryFn: () => api.get<{ items: QuizItem[] }>('/student/quizzes') });
+  const gamification = useGamification();
+  const upcoming = (quizzesQ.data?.items ?? []).filter((q) => q.status === 'upcoming').sort((a, b) => new Date(a.startAt).getTime() - new Date(b.startAt).getTime());
+  const missions = gamification.data?.enabled ? gamification.data.missions : [];
   const o = overview.data;
   const p = progressQ.data?.progress;
   const loading = overview.isLoading || progressQ.isLoading;
@@ -454,8 +513,6 @@ export function StudentDashboard() {
 
   const firstName = user?.fullName.split(' ')[0] ?? '';
   const next = o?.deadlines[0];
-  const dueThisWeek = o?.deadlines.filter((d) => new Date(d.dueAt).getTime() - Date.now() <= 7 * DAY) ?? [];
-  const inProgress = o?.deadlines.filter((d) => d.status === 'in_progress').length ?? 0;
   const completionPct = p && p.completion.assigned ? Math.round((p.completion.completed / p.completion.assigned) * 100) : null;
   const trend = p ? scoreTrend(p.timeline) : null;
 
@@ -479,9 +536,9 @@ export function StudentDashboard() {
           <p className="mt-1.5 text-[14.5px] text-ink-soft">{loading ? <Skeleton className="h-4 w-72" /> : summary}</p>
         </div>
         {next && (
-          <Link to={`/student/quizzes/${next.id}`} className="shrink-0">
-            <Button size="lg" className="group">
-              {next.status === 'in_progress' ? 'Resume' : 'Start'} {next.title.length > 28 ? 'next quiz' : next.title}
+          <Link to={`/student/quizzes/${next.id}`} className="min-w-0 shrink-0 sm:max-w-[45%]">
+            <Button size="lg" className="group w-full min-w-0">
+              <span className="truncate">{next.status === 'in_progress' ? 'Resume' : 'Start'} {next.title.length > 28 ? 'next quiz' : next.title}</span>
               <ArrowRight className="h-4 w-4 transition-transform group-hover:translate-x-0.5" aria-hidden />
             </Button>
           </Link>
@@ -494,31 +551,19 @@ export function StudentDashboard() {
         <>
           <GamificationStrip />
           <LearningStrip />
+          <section aria-label="Mastery and missions" className={clsx('grid items-stretch gap-4 [&>*]:min-w-0', missions.length > 0 && 'lg:grid-cols-2')}>
+            <MasteryCard />
+            {missions.length > 0 && <MissionsPanel missions={missions} />}
+          </section>
           <section aria-label="Summary" className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4 [&>*]:min-w-0">
-            <KpiCard
-              label="Quizzes to do"
-              value={o?.counts.pending ?? 0}
-              icon={ClipboardList}
-              tone={o?.counts.pending ? 'gold' : 'neutral'}
-              loading={loading}
-              to="/student/quizzes"
-              context={next ? `Next due ${formatDateTime(next.dueAt)}${inProgress ? ` · ${inProgress} in progress` : ''}` : o?.counts.upcoming ? `${o.counts.upcoming} opening soon` : 'Nothing waiting for you'}
-            />
             <KpiCard
               label="Quizzes completed"
               value={p?.completion.completed ?? 0}
               icon={CheckCircle2}
               tone="forest"
               loading={loading}
-              context={completionPct !== null ? `${completionPct}% of ${p!.completion.assigned} opened quiz${p!.completion.assigned === 1 ? '' : 'zes'}` : 'No quizzes opened yet'}
-            />
-            <KpiCard
-              label="Due this week"
-              value={dueThisWeek.length}
-              icon={CalendarClock}
-              tone={dueThisWeek.some((d) => new Date(d.dueAt).getTime() - Date.now() < 2 * DAY) ? 'gold' : 'neutral'}
-              loading={loading}
-              context={dueThisWeek[0] ? `${dueThisWeek[0].title} · ${relativeDue(dueThisWeek[0].dueAt).toLowerCase()}` : 'No deadlines in the next 7 days'}
+              to="/student/quizzes"
+              context={p && p.completion.assigned ? `${completionPct}% of ${p.completion.assigned} opened · ${o?.counts.pending ?? 0} to do` : 'No quizzes opened yet'}
             />
             <KpiCard
               label="Average score"
@@ -528,6 +573,22 @@ export function StudentDashboard() {
               loading={loading}
               trend={trend !== null ? <Trend delta={trend} /> : undefined}
               context={p?.timeline.length ? `Across ${p.timeline.length} submitted attempt${p.timeline.length === 1 ? '' : 's'}` : 'Complete a quiz to see your average'}
+            />
+            <KpiCard
+              label="Accuracy"
+              value={p?.accuracy !== null && p?.accuracy !== undefined ? `${Math.round(p.accuracy)}%` : '—'}
+              icon={CheckCircle2}
+              tone="gold"
+              loading={loading}
+              context={p?.answers && p.answers.correct + p.answers.incorrect ? `${p.answers.correct} of ${p.answers.correct + p.answers.incorrect} answers correct` : 'Answer some questions to see it'}
+            />
+            <KpiCard
+              label="Study time"
+              value={formatStudy(p?.studySeconds ?? 0)}
+              icon={Clock}
+              tone="neutral"
+              loading={loading}
+              context={p?.studySecondsWeek ? `${formatStudy(p.studySecondsWeek)} this week, in quizzes` : 'Time spent in quizzes'}
             />
           </section>
 
@@ -547,7 +608,7 @@ export function StudentDashboard() {
                 <ActivityChart timeline={p.timeline} />
               </section>
               <section className="grid items-start gap-4 lg:grid-cols-3 [&>*]:min-w-0">
-                <DeadlineList items={o.deadlines} />
+                <DeadlineList items={o.deadlines} upcoming={upcoming} />
                 <RecentResults recent={o.recent} revisionTopics={o.revisionTopics} />
               </section>
             </>

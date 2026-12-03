@@ -10,11 +10,13 @@
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "seed": "tsx src/scripts/seed-demo.ts"
+    "seed": "tsx src/scripts/seed-demo.ts",
+    "seed:ganesh": "tsx src/scripts/seed-ganesh-demo.ts"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.1161.0",
     "@aws-sdk/s3-request-presigner": "^3.1161.0",
+    "@google/genai": "^3.6.1",
     "@portal/shared": "*",
     "@tesseract.js-data/eng": "^1.0.0",
     "argon2": "^0.41.1",

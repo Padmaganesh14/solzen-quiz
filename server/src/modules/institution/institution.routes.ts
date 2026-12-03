@@ -1,7 +1,7 @@
 import { Router, type Request } from 'express';
 import mongoose, { Types } from 'mongoose';
 import { z } from 'zod';
-import { DEFAULT_TIMEZONE, classSchema, createMemberSchema, gamificationSettingsSchema, listQuerySchema, objectIdSchema, passwordSchema, subjectSchema, updateMemberSchema, usernameSchema } from '@portal/shared';
+import { DEFAULT_TIMEZONE, classSchema, classUpdateSchema, createMemberSchema, gamificationSettingsSchema, listQuerySchema, objectIdSchema, passwordSchema, subjectSchema, updateMemberSchema, usernameSchema } from '@portal/shared';
 import { badRequest, conflict, isDuplicateKeyError, notFound } from '../../lib/errors';
 import { ah, ok } from '../../lib/http';
 import { guard, tenantOf } from '../../middleware/auth';
@@ -273,7 +273,7 @@ institutionRouter.post(
 
 institutionRouter.patch(
   '/classes/:id',
-  validate(classSchema.partial().extend({ status: z.enum(['active', 'archived']).optional() })),
+  validate(classUpdateSchema),
   ah(async (req, res) => {
     const { institutionId } = tenantOf(req);
     await assertOwned(institutionId, req.body.subjectIds ?? [], req.body.teacherIds ?? []);
