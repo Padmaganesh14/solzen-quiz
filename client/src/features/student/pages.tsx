@@ -5,12 +5,13 @@ import { toast } from 'sonner';
 import clsx from 'clsx';
 import { BookOpen, CheckCircle2, ClipboardList, Clock, MinusCircle, Trophy, XCircle } from 'lucide-react';
 import { AccuracyList, ChartCard } from '@/components/charts';
-import type { FeedbackMode, NavigationPolicy, RecoveryPolicy, ViolationPolicy } from '@portal/shared';
+import type { ContentLanguage, FeedbackMode, NavigationPolicy, RecoveryPolicy, ViolationPolicy } from '@portal/shared';
 import { Badge, Button, Card, Checkbox, EmptyState, ErrorState, Notice, PageHeader, Skeleton, type Tone } from '@/components/ui';
 import { api, errorMessage } from '@/lib/api';
 import { formatDateTime } from '@/lib/format';
 import { ProgressView, type Progress } from '@/features/common/ProgressView';
-import { FeedbackPanel, QuizAttempt, type AttemptQuestion } from './QuizAttempt';
+import { FeedbackPanel, QuizAttempt, type AttemptQuestion, type Feedback } from './QuizAttempt';
+import { PersonalFeedbackPanel, type PersonalFeedback } from './feedbackUi';
 import { enterFullscreen, examApi, exitFullscreen, fullscreenSupported } from './examSession';
 
 const SUBMITTED_HOW: Record<string, string> = { timeout: ' (time limit reached)', violation: ' (ended by examination rules)', recovery_disabled: ' (ended after the page was reopened)' };
@@ -224,13 +225,19 @@ interface ResultView {
   strengths: string[];
   revisionTopics: string[];
   previousAttempts: Array<{ id: string; attemptNumber: number; percentage: number; submittedAt: string }>;
-  questions: AttemptQuestion[];
+  feedbackLanguage?: ContentLanguage;
+  /** `personal` is the personalised feedback (Phase 1); absent when answers are hidden or the question was not answered. */
+  questions: Array<AttemptQuestion & { feedback?: Feedback & { personal?: PersonalFeedback | null } }>;
 }
 
 export function StudentResultPage() {
   const { attemptId } = useParams<{ attemptId: string }>();
   const navigate = useNavigate();
-  const q = useQuery({ queryKey: ['student', 'result', attemptId], queryFn: () => api.get<ResultView>(`/student/attempts/${attemptId}/result`) });
+  const [lang, setLang] = useState<ContentLanguage>('en');
+  const q = useQuery({ queryKey: ['student', 'result', attemptId, lang], queryFn: () => api.get<ResultView>(`/student/attempts/${attemptId}/result?lang=${lang}`), 
+    // Keeps the page in place while switching language, but never shows one attempt's result under another's address.
+    placeholderData: (prev, prevQuery) => (prevQuery?.queryKey[2] === attemptId ? prev : undefined),
+  });
   if (q.error) return <ErrorState message={errorMessage(q.error)} />;
   if (!q.data) return <Skeleton className="h-96" />;
   const { attempt: a, topics, strengths, revisionTopics, previousAttempts, questions } = q.data;
@@ -290,7 +297,17 @@ export function StudentResultPage() {
       <section>
         <div className="mb-3 flex items-center justify-between">
           <h2 className="font-display text-[22px] font-semibold">Review</h2>
-          {a.feedbackMode === 'SCORE_ONLY' && <Badge>Correct answers and explanations hidden by your teacher</Badge>}
+          {a.feedbackMode === 'SCORE_ONLY' ? (
+            <Badge>Correct answers and explanations hidden by your teacher</Badge>
+          ) : (
+            <div role="group" aria-label="Feedback language" className="inline-flex rounded-lg border border-line bg-white p-0.5">
+              {(['en', 'ta'] as const).map((l) => (
+                <button key={l} type="button" aria-pressed={lang === l} onClick={() => setLang(l)} className={clsx('min-h-[36px] rounded-md px-3 text-[13px] font-medium transition-colors duration-150', lang === l ? 'bg-forest text-white' : 'text-ink-soft hover:text-forest')}>
+                  {l === 'en' ? 'English' : <span lang="ta">தமிழ்</span>}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
         <ol className="space-y-3">
           {questions.map((qq, i) => (
@@ -309,7 +326,7 @@ export function StudentResultPage() {
                   );
                 })}
               </ul>
-              {qq.feedback && <FeedbackPanel q={qq} feedback={qq.feedback} />}
+              {qq.feedback?.personal ? <PersonalFeedbackPanel fb={qq.feedback.personal} attemptId={a.id} qid={qq.qid} marksAwarded={qq.feedback.marksAwarded} requested={q.data.feedbackLanguage} /> : qq.feedback && <FeedbackPanel q={qq} feedback={qq.feedback} />}
             </li>
           ))}
         </ol>

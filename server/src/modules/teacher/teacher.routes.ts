@@ -3,7 +3,7 @@ import { Router } from 'express';
 import multer from 'multer';
 import mongoose, { Types } from 'mongoose';
 import { z } from 'zod';
-import { assignQuizSchema, misconceptionQuerySchema, normalizeMisconceptionTag, dailyProblemDateQuerySchema, dailyProblemOverrideSchema, generationRequestSchema, objectIdSchema, questionSchema, quizSettingsSchema, type GenerationRequest } from '@portal/shared';
+import { type ClassBand, assignQuizSchema, misconceptionQuerySchema, normalizeMisconceptionTag, dailyProblemDateQuerySchema, dailyProblemOverrideSchema, generationRequestSchema, objectIdSchema, questionSchema, quizSettingsSchema, type GenerationRequest } from '@portal/shared';
 import { badRequest, conflict, notFound } from '../../lib/errors';
 import { ah, ok } from '../../lib/http';
 import { guard, tenantOf } from '../../middleware/auth';
@@ -14,6 +14,7 @@ import { aggregateSummaries, attachNames, bestAttempts, studentSummaries } from 
 import { assignmentStatus } from '../../services/assignments';
 import { audit } from '../../services/audit';
 import { regenerateOne, startGeneration } from '../../services/ai/generation';
+import { bandForClass, queueFeedbackBuild } from '../../services/feedback/service';
 import { generator } from '../../services/ai/generator';
 import { questionHash } from '../../services/ai/normalize';
 import { notify } from '../../services/notify';
@@ -546,10 +547,13 @@ teacherRouter.post(
       subjectName: quiz.subjectName,
       startAt: req.body.startAt,
       dueAt: req.body.dueAt,
+      classBand: bandForClass(klass),
     });
+    // Feedback for every question is generated now, in the background, so a student's submit never calls the AI.
+    void queueFeedbackBuild(assignment.quizVersionId, assignment.classBand as ClassBand, { institutionId: ctx.institutionId, teacherId: ctx.userId });
     await notify(studentIds, { institutionId: ctx.institutionId, type: 'quiz.assigned', title: `New quiz: ${quiz.title}`, body: `Due ${new Date(req.body.dueAt).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' })}`, link: `/student/quizzes/${assignment._id}` });
     await audit(req, { action: 'quiz.assigned', targetType: 'QuizAssignment', targetId: assignment._id, summary: `Assigned ${quiz.title} to ${klass.name} (${studentIds.length} students)` });
-    ok(res, { id: assignment._id.toString(), assigned: studentIds.length, skipped }, 201);
+    ok(res, { id: assignment._id.toString(), assigned: studentIds.length, skipped, classBand: assignment.classBand }, 201);
   }),
 );
 

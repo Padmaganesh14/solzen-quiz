@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { objectIdSchema } from './users';
+import { confidenceSchema, contentLanguageSchema } from './feedback';
 
 export const DIFFICULTIES = ['Easy', 'Medium', 'Hard'] as const;
 export const difficultySchema = z.enum(DIFFICULTIES);
@@ -192,7 +193,24 @@ export const answerSchema = z.object({
    * than the stored one, so a retried, delayed request can never overwrite a later answer.
    */
   seq: z.number().int().min(0).max(Number.MAX_SAFE_INTEGER).optional(),
+  /**
+   * How sure the student was: Sure, Not sure or Guessed. Omitted by older clients (the stored
+   * value is then left unchanged); null clears it, e.g. after the student picks another option.
+   */
+  confidence: confidenceSchema.nullable().optional(),
+  /** Language the question was shown in when answered ("Read in Tamil"). */
+  language: contentLanguageSchema.optional(),
+  /** Time the student has spent on this question so far, measured on the device. Informational only. */
+  timeMs: z.number().int().min(0).max(24 * 3600_000).optional(),
 });
+
+/** Answer to the "Check yourself" question that follows an explanation on the result page. */
+export const checkAnswerSchema = z.object({
+  questionId: z.string().min(1).max(64),
+  selectedOptionId: z.enum(OPTION_IDS),
+  language: contentLanguageSchema.default('en'),
+});
+export type CheckAnswerInput = z.infer<typeof checkAnswerSchema>;
 
 /** Header carrying the per-page examination session key issued by start / resume. */
 export const EXAM_SESSION_HEADER = 'x-exam-session';

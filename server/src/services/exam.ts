@@ -7,11 +7,15 @@
  * student (a recorded violation, an earlier end); they can never extend time or change marks.
  */
 import { Types } from 'mongoose';
-import { feedbackModeOf, type NavigationPolicy, type RecoveryPolicy, type SubmissionReason, type ViolationInput, type ViolationPolicy, type ViolationResponse, type ViolationType } from '@portal/shared';
+import { feedbackCaseOf, feedbackModeOf, type Confidence, type ContentLanguage, type NavigationPolicy, type RecoveryPolicy, type SubmissionReason, type ViolationInput, type ViolationPolicy, type ViolationResponse, type ViolationType } from '@portal/shared';
 import { AppError, badRequest, conflict, forbidden, isDuplicateKeyError, notFound } from '../lib/errors';
 import { randomToken, safeEqual, sha256 } from '../lib/crypto';
 import { logger } from '../lib/logger';
-import { QuizAttempt, QuizVersion, StudentAnswer, type QuizAssignmentDoc, type QuizVersionDoc } from '../models';
+import { QuizAssignment, QuizAttempt, QuizVersion, StudentAnswer, type QuizAssignmentDoc, type QuizVersionDoc } from '../models';
+import { DEFAULT_CLASS_BAND, type ClassBand } from '@portal/shared';
+import { loadFeedback, servable, type VersionQuestion } from './feedback/service';
+import { assignTips, personalFeedback, type AnswerState } from './feedback/view';
+import { fingerprintText } from './ai/fingerprint';
 import { feedbackPolicy, gradeAnswer, gradeAttempt } from './grading';
 import { onAttemptGradedLearning } from './learning';
 import { onAttemptGraded } from './gamification';
@@ -80,6 +84,7 @@ const isOverdue = (attempt: { deadlineAt: Date }, now = Date.now()) => attempt.d
 export async function finalizeAttempt(attempt: Attempt, version: Version, reason: SubmissionReason, terminationReason?: string) {
   const answers = await StudentAnswer.find({ attemptId: attempt._id }).lean();
   const selected = new Map(answers.map((a) => [a.qid, a.selectedOptionId]));
+  const confidenceOf = new Map(answers.map((a) => [a.qid, (a.confidence ?? null) as Confidence | null]));
   const result = gradeAttempt(version.questions, selected, version.negativeMarking);
   const passing = examPolicyOf(version).passingPercentage;
   const now = new Date();
@@ -108,7 +113,7 @@ export async function finalizeAttempt(attempt: Attempt, version: Version, reason
       const q = version.questions.find((x) => x.qid === g.qid)!;
       return StudentAnswer.updateOne(
         { attemptId: attempt._id, qid: g.qid },
-        { $set: { isCorrect: g.isCorrect, marksAwarded: g.marksAwarded, topic: q.topic }, $setOnInsert: { institutionId: attempt.institutionId, studentId: attempt.studentId, quizId: attempt.quizId, selectedOptionId: null } },
+        { $set: { isCorrect: g.isCorrect, marksAwarded: g.marksAwarded, topic: q.topic, feedbackCase: feedbackCaseOf(g.isCorrect, confidenceOf.get(g.qid)) }, $setOnInsert: { institutionId: attempt.institutionId, studentId: attempt.studentId, quizId: attempt.quizId, selectedOptionId: null } },
         { upsert: true },
       );
     }),
@@ -285,10 +290,13 @@ export interface AnswerRow {
   locked: boolean;
   isCorrect: boolean | null;
   markedForReview?: boolean;
+  confidence?: Confidence | null;
+  language?: ContentLanguage | null;
+  timeMs?: number | null;
 }
 
 /** Saves one answer. Ownership, timing, navigation, locking and ordering are all checked here. */
-export async function saveAnswer(attempt: Attempt, v: Version, body: { questionId: string; selectedOptionId: string | null; lock?: boolean; seq?: number }) {
+export async function saveAnswer(attempt: Attempt, v: Version, body: { questionId: string; selectedOptionId: string | null; lock?: boolean; seq?: number; confidence?: Confidence | null; language?: ContentLanguage; timeMs?: number }) {
   assertWritable(attempt);
   await assertInTime(attempt);
   const i = questionIndex(v, body.questionId);
@@ -298,6 +306,10 @@ export async function saveAnswer(attempt: Attempt, v: Version, body: { questionI
   if (selected && !q.options.some((o) => o.id === selected)) throw badRequest('Unknown option');
   const lock = v.immediateFeedback && Boolean(body.lock);
   if (lock && !selected) throw badRequest('Choose an answer before checking it');
+  if (body.confidence && !selected) throw badRequest('Choose an answer before saying how sure you are');
+  // Older clients send no confidence: the stored one is kept. A cleared answer clears it.
+  const confidence = !selected ? null : body.confidence;
+  const extra = { ...(confidence !== undefined ? { confidence } : {}), ...(body.language ? { language: body.language } : {}), ...(body.timeMs !== undefined ? { timeMs: body.timeMs } : {}) };
   const graded = lock ? gradeAnswer(q, selected, v.negativeMarking) : null;
   const filter: Record<string, unknown> = { attemptId: attempt._id, qid: q.qid, locked: { $ne: true } };
   if (body.seq !== undefined) filter.seq = { $lt: body.seq };
@@ -306,7 +318,7 @@ export async function saveAnswer(attempt: Attempt, v: Version, body: { questionI
     await StudentAnswer.updateOne(
       filter,
       {
-        $set: { selectedOptionId: selected, locked: lock, answeredAt: new Date(), topic: q.topic, ...(body.seq !== undefined ? { seq: body.seq } : {}), ...(graded ? { isCorrect: graded.isCorrect, marksAwarded: graded.marksAwarded } : {}) },
+        $set: { selectedOptionId: selected, locked: lock, answeredAt: new Date(), topic: q.topic, ...extra, ...(body.seq !== undefined ? { seq: body.seq } : {}), ...(graded ? { isCorrect: graded.isCorrect, marksAwarded: graded.marksAwarded } : {}) },
         $setOnInsert: { institutionId: attempt.institutionId, studentId: attempt.studentId, quizId: attempt.quizId },
       },
       { upsert: true },
@@ -318,8 +330,8 @@ export async function saveAnswer(attempt: Attempt, v: Version, body: { questionI
     // Stale retry: a newer selection is already stored. Report it so the client can reconcile.
     return { stale: true, question: questionView(v, q, current as unknown as AnswerRow, false) };
   }
-  const ans = { qid: q.qid, selectedOptionId: selected, locked: lock, isCorrect: graded?.isCorrect ?? null };
-  const stored = await StudentAnswer.findOne({ attemptId: attempt._id, qid: q.qid }).select('markedForReview').lean();
+  const stored = await StudentAnswer.findOne({ attemptId: attempt._id, qid: q.qid }).select('markedForReview confidence language timeMs').lean();
+  const ans = { qid: q.qid, selectedOptionId: selected, locked: lock, isCorrect: graded?.isCorrect ?? null, confidence: (stored?.confidence ?? null) as Confidence | null, language: (stored?.language ?? 'en') as ContentLanguage, timeMs: stored?.timeMs ?? null };
   return { stale: false, question: questionView(v, q, { ...ans, markedForReview: Boolean(stored?.markedForReview) }, false) };
 }
 
@@ -399,7 +411,7 @@ export function questionView(v: Version, q: Version['questions'][number], ans: A
   const selected = ans?.selectedOptionId ?? null;
   const isCorrect = selected ? selected === q.correctOptionId : null;
   // misconceptionTag is teacher-only, so options are rebuilt field by field.
-  const base = { qid: q.qid, question: q.question, options: q.options.map((o) => ({ id: o.id, text: o.text })), topic: q.topic, marks: q.marks, selectedOptionId: selected, locked: Boolean(ans?.locked), markedForReview: Boolean(ans?.markedForReview) };
+  const base = { qid: q.qid, question: q.question, options: q.options.map((o) => ({ id: o.id, text: o.text })), topic: q.topic, marks: q.marks, selectedOptionId: selected, locked: Boolean(ans?.locked), markedForReview: Boolean(ans?.markedForReview), confidence: ans?.confidence ?? null, language: ans?.language ?? 'en', timeMs: ans?.timeMs ?? null };
   if (!policy.showCorrectness) return base;
   return {
     ...base,
@@ -441,12 +453,30 @@ export async function attemptView(attempt: Attempt, v: Version) {
   };
 }
 
-export async function resultView(attempt: Attempt, v: Version) {
-  const [answers, previous] = await Promise.all([
+/** The class band an attempt's feedback is written for (set when the quiz was assigned). */
+async function bandOf(attempt: { assignmentId: Types.ObjectId }): Promise<{ band: ClassBand; built: boolean }> {
+  const a = await QuizAssignment.findById(attempt.assignmentId).select('classBand').lean();
+  return a?.classBand ? { band: a.classBand as ClassBand, built: true } : { band: DEFAULT_CLASS_BAND, built: false };
+}
+
+/** Stored, servable feedback in both languages for the questions of a version. Never generates. */
+async function feedbackFor(v: Version, band: ClassBand) {
+  const qs = v.questions as unknown as VersionQuestion[];
+  const [en, ta] = await Promise.all([loadFeedback(qs, band, 'en'), loadFeedback(qs, band, 'ta')]);
+  const pick = (m: typeof en) => new Map(qs.map((q) => [q.qid, servable(m.get(q.qid))]));
+  return { en: pick(en), ta: pick(ta) };
+}
+
+export async function resultView(attempt: Attempt, v: Version, language: ContentLanguage = 'en') {
+  const [answers, previous, { band }] = await Promise.all([
     StudentAnswer.find({ attemptId: attempt._id }).lean(),
     QuizAttempt.find({ assignmentId: attempt.assignmentId, studentId: attempt.studentId, status: 'submitted' }).sort({ attemptNumber: 1 }).lean(),
+    bandOf(attempt),
   ]);
-  const byQid = new Map(answers.map((a) => [a.qid, a as unknown as AnswerRow]));
+  const byQid = new Map(answers.map((a) => [a.qid, a as unknown as AnswerRow & AnswerState]));
+  const content = await feedbackFor(v, band);
+  // Tip rotation (Section 5); persisted, so later views show the same tips. Tips hidden by the answer policy don't count.
+  if (v.showCorrectAnswers) await assignTips(attempt._id, attempt.studentId, v.questions.map((q) => q.qid), [...byQid.values()], new Map(v.questions.map((q) => [q.qid, content.en.get(q.qid) ?? content.ta.get(q.qid) ?? null])));
   const topics = attempt.topicStats.map((t) => ({ name: t.topic ?? 'General', correct: t.correct ?? 0, total: t.total ?? 0, accuracy: t.total ? ((t.correct ?? 0) / t.total) * 100 : 0 })).sort((x, y) => y.accuracy - x.accuracy);
   const policy = examPolicyOf(v);
   const started = attempt.startedAt?.getTime() ?? attempt.createdAt?.getTime();
@@ -481,6 +511,64 @@ export async function resultView(attempt: Attempt, v: Version) {
     strengths: topics.filter((t) => t.accuracy >= 75).map((t) => t.name),
     revisionTopics: topics.filter((t) => t.accuracy < 60).map((t) => t.name),
     previousAttempts: previous.map((p) => ({ id: p._id.toString(), attemptNumber: p.attemptNumber, percentage: p.percentage, submittedAt: p.submittedAt })),
-    questions: v.questions.map((q) => questionView(v, q, byQid.get(q.qid), true)),
+    feedbackLanguage: language,
+    questions: v.questions.map((q) => {
+      const view = questionView(v, q, byQid.get(q.qid), true);
+      // Personalised feedback reveals the answer, so it follows the quiz's answer policy (none in SCORE_ONLY).
+      if (!('feedback' in view) || !view.feedback || view.feedback.correctOptionId === undefined) return view;
+      const ans = byQid.get(q.qid);
+      // Tamil not ready: the personalised feedback in English is still better than the interim explanation.
+      const contentLang: ContentLanguage = content[language].get(q.qid) ? language : 'en';
+      const own = content[contentLang].get(q.qid) ?? null;
+      const checkLang = (ans?.check?.language ?? null) as ContentLanguage | null;
+      const personal = personalFeedback(q, ans, own, contentLang, { checkContent: checkLang ? content[checkLang].get(q.qid) ?? null : null });
+      return { ...view, feedback: { ...view.feedback, personal } };
+    }),
   };
+}
+
+/**
+ * "Read in Tamil": the question and options in the requested language, for questions whose
+ * stored content is ready. Never contains the answer key or anything derived from it.
+ */
+export async function translationsView(attempt: Attempt, v: Version, language: ContentLanguage) {
+  const { band } = await bandOf(attempt);
+  const stored = await loadFeedback(v.questions as unknown as VersionQuestion[], band, language);
+  const items: Record<string, { question: string; options: Array<{ id: string; text: string }> }> = {};
+  for (const q of v.questions) {
+    const c = servable(stored.get(q.qid));
+    if (!c) continue;
+    // Matched like the cache key, so a reused question written with other spacing or case still lines up.
+    const byText = new Map(c.translation.options.map((o) => [fingerprintText(o.sourceText), o.text]));
+    if (q.options.some((o) => !byText.has(fingerprintText(o.text)))) continue;
+    items[q.qid] = { question: c.translation.question, options: q.options.map((o) => ({ id: o.id, text: byText.get(fingerprintText(o.text))! })) };
+  }
+  return { language, items, missing: v.questions.length - Object.keys(items).length };
+}
+
+/**
+ * The student's one answer to the "Check yourself" question after a wrong answer (Section 5;
+ * feeds T13). Graded on the server from stored content; a second answer returns the first.
+ */
+export async function answerCheck(attempt: Attempt, v: Version, body: { questionId: string; selectedOptionId: string; language: ContentLanguage }) {
+  if (attempt.status !== 'submitted') throw conflict('Submit the quiz first');
+  const q = v.questions[questionIndex(v, body.questionId)];
+  if (!feedbackPolicy({ immediateFeedback: v.immediateFeedback, showCorrectAnswers: v.showCorrectAnswers, submitted: true, locked: false }).showCorrectAnswer) throw forbidden('Feedback is not available for this quiz');
+  const ans = await StudentAnswer.findOne({ attemptId: attempt._id, qid: q.qid }).lean();
+  if (!ans || ans.isCorrect !== false) throw badRequest('There is no check question for this answer');
+  const lang = (ans.check?.language as ContentLanguage | undefined) ?? body.language;
+  const { band } = await bandOf(attempt);
+  const content = servable((await loadFeedback([q as unknown as VersionQuestion], band, lang)).get(q.qid));
+  if (!content) throw conflict('The check question is not ready yet');
+  const c = content.check;
+  const result = (selectedOptionId: string, isCorrect: boolean) => ({ questionId: q.qid, language: lang, selectedOptionId, isCorrect, correctOptionId: c.correctOptionId, explanation: c.explanation, alreadyAnswered: Boolean(ans.check?.selectedOptionId) });
+  if (ans.check?.selectedOptionId) return result(ans.check.selectedOptionId, Boolean(ans.check.isCorrect));
+  if (!c.options.some((o) => o.id === body.selectedOptionId)) throw badRequest('Unknown option');
+  const isCorrect = body.selectedOptionId === c.correctOptionId;
+  const set = await StudentAnswer.updateOne({ _id: ans._id, $or: [{ check: null }, { 'check.selectedOptionId': null }] }, { $set: { check: { selectedOptionId: body.selectedOptionId, isCorrect, language: lang, answeredAt: new Date() } } });
+  if (!set.modifiedCount) {
+    const fresh = (await StudentAnswer.findById(ans._id).lean())!;
+    return { ...result(fresh.check!.selectedOptionId!, Boolean(fresh.check!.isCorrect)), alreadyAnswered: true };
+  }
+  return result(body.selectedOptionId, isCorrect);
 }

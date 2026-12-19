@@ -248,7 +248,7 @@ describe('study plan and recommendations', () => {
     await (await loginAs('alpha.teacher2', 'teacher')).get(`/api/teacher/classes/${w.a.klass._id}/recommendations`).expect(403);
 
     // Not configured (or failing): rule-based fallback, still cached.
-    setGenerator({ ...mock, configured: false, model: 'none', temperature: null, generate: mock.generate.bind(mock), advise: mock.advise.bind(mock) });
+    setGenerator({ ...mock, configured: false, model: 'none', temperature: null, generate: mock.generate.bind(mock), advise: mock.advise.bind(mock), feedback: mock.feedback.bind(mock) });
     await Recommendation.deleteMany({});
     const fb = (await student.get('/api/student/recommendations').expect(200)).body.data;
     expect(fb.source).toBe('fallback');

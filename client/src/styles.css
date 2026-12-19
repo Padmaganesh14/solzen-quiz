@@ -20,6 +20,10 @@
   ::selection {
     @apply bg-gold-100 text-forest;
   }
+  /* Tamil text (requirements v1.0, Section 2: Noto Sans Tamil). */
+  :lang(ta) {
+    font-family: 'Noto Sans Tamil', 'Inter', system-ui, sans-serif;
+  }
 }
 
 @layer components {

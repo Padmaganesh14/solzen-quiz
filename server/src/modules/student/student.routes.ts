@@ -1,6 +1,6 @@
 import { Router, type Request } from 'express';
 import { Types } from 'mongoose';
-import { answerSchema, EXAM_SESSION_HEADER, navigateSchema, reviewMarkSchema, startAttemptSchema, violationSchema, dailyProblemAnswerSchema, flashcardGradeSchema, flashcardQuerySchema, practiceAnswerSchema, reviewAnswerSchema, startPracticeSchema, startRevisionSchema, xpHistoryQuerySchema } from '@portal/shared';
+import { answerSchema, checkAnswerSchema, resultQuerySchema, translationQuerySchema, EXAM_SESSION_HEADER, navigateSchema, reviewMarkSchema, startAttemptSchema, violationSchema, dailyProblemAnswerSchema, flashcardGradeSchema, flashcardQuerySchema, practiceAnswerSchema, reviewAnswerSchema, startPracticeSchema, startRevisionSchema, xpHistoryQuerySchema } from '@portal/shared';
 import { badRequest, conflict, isDuplicateKeyError, notFound } from '../../lib/errors';
 import { ah, ok } from '../../lib/http';
 import { guard, tenantOf, type AuthContext } from '../../middleware/auth';
@@ -8,7 +8,7 @@ import { idParam, limiter, queryOf, validate } from '../../middleware/common';
 import { Class, DailyProblem, DailyProblemResponse, Enrollment, QuizAssignment, QuizAttempt, QuizVersion, Subject, User } from '../../models';
 import { publicUser } from '../../services/accounts';
 import { audit } from '../../services/audit';
-import { attemptView, checkSession, examPolicyOf, expireIfNeeded, finalizeAttempt, GRACE_MS, markForReview, myAttempt, navigate, recordViolation, resultView, resumeExam, saveAnswer, startExam, versionOf } from '../../services/exam';
+import { answerCheck, attemptView, checkSession, translationsView, examPolicyOf, expireIfNeeded, finalizeAttempt, GRACE_MS, markForReview, myAttempt, navigate, recordViolation, resultView, resumeExam, saveAnswer, startExam, versionOf } from '../../services/exam';
 import { studentProgress } from '../../services/progress';
 import { answerPractice, answerReview, dueReviews, flashcards, getSession, gradeFlashcard, masteryFor, recentSessions, recommendationFor, startAdaptive, startRevision, studyPlanFor, weakTopicsOf } from '../../services/learning';
 import { badgesFor, dailyProblemXp, institutionGamification, onAttemptGraded, onDailyProblemAnswered, studentDailyProblem, studentView, todaysClassFor, summaryFor, todayFor, xpHistory } from '../../services/gamification';
@@ -246,11 +246,32 @@ studentRouter.post(
 
 studentRouter.get(
   '/attempts/:id/result',
+  validate(resultQuerySchema, 'query'),
   ah(async (req, res) => {
     const ctx = tenantOf(req);
     const attempt = await expireIfNeeded(await myAttempt(ctx, idParam(req)));
     if (attempt.status !== 'submitted') throw conflict('Submit the quiz to see your result');
-    ok(res, await resultView(attempt, await versionOf(attempt)));
+    ok(res, await resultView(attempt, await versionOf(attempt), queryOf(req, resultQuerySchema).lang));
+  }),
+);
+
+/** "Read in Tamil": translated question text (never the answer key), during or after the attempt. */
+studentRouter.get(
+  '/attempts/:id/translations',
+  validate(translationQuerySchema, 'query'),
+  ah(async (req, res) => {
+    const attempt = await myAttempt(tenantOf(req), idParam(req));
+    ok(res, await translationsView(attempt, await versionOf(attempt), queryOf(req, translationQuerySchema).lang));
+  }),
+);
+
+/** "Check yourself": the follow-up question after a wrong answer, graded on the server, answered once. */
+studentRouter.post(
+  '/attempts/:id/check',
+  validate(checkAnswerSchema),
+  ah(async (req, res) => {
+    const attempt = await myAttempt(tenantOf(req), idParam(req));
+    ok(res, await answerCheck(attempt, await versionOf(attempt), req.body));
   }),
 );
 

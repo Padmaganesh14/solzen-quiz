@@ -219,6 +219,10 @@ XP measures **effort and consistency, not ability**. It lives in its own collect
 
 ## Roadmap
 
+The upgrade to the approved *Quiz Portal Requirements v1.0* is tracked in [docs/v1-roadmap.md](docs/v1-roadmap.md) (phases, migration strategy, phase log) and [docs/v1-requirements-checklist.md](docs/v1-requirements-checklist.md) (status of every requirement). Phase 1 (confidence, four feedback cases, class-band and Tamil feedback, Read in Tamil, Check yourself) is complete.
+
+Earlier roadmap:
+
 | Phase | Feature | Status |
 |---|---|---|
 | Core | AI quizzes from PDFs/topics, question bank, editor, publish/assign, grading, timers, feedback, analytics, reports, CSV onboarding, OCR | Live |

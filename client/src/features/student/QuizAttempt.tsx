@@ -4,10 +4,11 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import clsx from 'clsx';
 import { AlertTriangle, Bookmark, CheckCircle2, ChevronLeft, ChevronRight, Clock, CloudOff, Loader2, Maximize, ShieldAlert, XCircle } from 'lucide-react';
-import type { FeedbackMode, NavigationPolicy, RecoveryPolicy, Rewards, ViolationPolicy, ViolationResponse, ViolationType } from '@portal/shared';
+import type { Confidence, ContentLanguage, FeedbackMode, NavigationPolicy, RecoveryPolicy, Rewards, ViolationPolicy, ViolationResponse, ViolationType } from '@portal/shared';
 import { Button, ConfirmDialog, ErrorState, Modal, Notice, Skeleton } from '@/components/ui';
 import { ApiError, api, errorMessage } from '@/lib/api';
 import { showRewards } from './gamification';
+import { ConfidencePicker, ReadInTamilButton, langProps, tamilPendingText } from './feedbackUi';
 import { AnswerSaver, PAGE_EXAM_KEY, enterFullscreen, examApi, exitFullscreen, fullscreenSupported, isFullscreen, isRetryable, nextSeq, type SaveStatus } from './examSession';
 
 export interface Feedback {
@@ -25,6 +26,12 @@ export interface AttemptQuestion {
   selectedOptionId: string | null;
   locked: boolean;
   markedForReview?: boolean;
+  /** Sure / Not sure / Guessed, as saved on the server. */
+  confidence?: Confidence | null;
+  /** Language the question was read in when last saved. */
+  language?: ContentLanguage;
+  /** Time on the question saved so far (ms); a resumed attempt continues from it. */
+  timeMs?: number | null;
   feedback?: Feedback;
 }
 export interface AttemptView {
@@ -191,6 +198,30 @@ function ExamRunner({ view, reload }: { view: AttemptView & { receivedAt: number
   const lastReport = useRef(0);
   const left = useCountdown(view.remainingMs, view.receivedAt);
 
+  /* ------------------------- Read in Tamil, time ------------------------- */
+
+  // Language each question is shown in. Starts from what was saved, so a resumed attempt looks the same.
+  const [shown, setShown] = useState<Record<string, ContentLanguage>>(() => Object.fromEntries(view.questions.map((q) => [q.qid, q.language ?? 'en'])));
+  const wantsTamil = Object.values(shown).includes('ta');
+  const translations = useQuery({
+    queryKey: ['student', 'translations', attemptId, 'ta'],
+    queryFn: () => api.get<{ items: Record<string, { question: string; options: Array<{ id: string; text: string }> }>; missing: number }>(`/student/attempts/${attemptId}/translations?lang=ta`),
+    enabled: wantsTamil,
+    staleTime: 5 * 60_000,
+    retry: (n, e) => isRetryable(e) && n < 2,
+  });
+  // Device-measured time per question (informational; the server's timer is what counts).
+  const spent = useRef(new Map<string, number>(view.questions.map((q) => [q.qid, q.timeMs ?? 0])));
+  /** The language actually on screen: a question whose Tamil isn't ready is read in English, and saved as such. */
+  const readIn = (qid: string, wanted = shown[qid] ?? 'en'): ContentLanguage => (wanted === 'ta' && translations.data?.items[qid] ? 'ta' : 'en');
+  const mark = useRef(performance.now());
+  const charge = (qid: string) => {
+    const now = performance.now();
+    spent.current.set(qid, (spent.current.get(qid) ?? 0) + (now - mark.current));
+    mark.current = now;
+    return Math.round(spent.current.get(qid)!);
+  };
+
   /* ------------------------------ Leaving ------------------------------ */
 
   const finish = useCallback(() => {
@@ -236,7 +267,7 @@ function ExamRunner({ view, reload }: { view: AttemptView & { receivedAt: number
   onFatal.current = handleFatal;
   const [saver] = useState(
     () =>
-      new AnswerSaver<SaveResult>((job) => examApi.answer<SaveResult>(attemptId, { questionId: job.qid, selectedOptionId: job.selectedOptionId, seq: job.seq }), {
+      new AnswerSaver<SaveResult>(({ qid, selectedOptionId, seq, confidence, language, timeMs }) => examApi.answer<SaveResult>(attemptId, { questionId: qid, selectedOptionId, seq, ...(confidence !== undefined ? { confidence } : {}), ...(language ? { language } : {}), ...(timeMs !== undefined ? { timeMs } : {}) }), {
         status: (s, n) => {
           setSaveStatus(s);
           setUnsaved(n);
@@ -263,9 +294,33 @@ function ExamRunner({ view, reload }: { view: AttemptView & { receivedAt: number
 
   const select = (q: AttemptQuestion, optionId: string) => {
     if (q.locked || finished.current || sessionLost) return;
-    setQuestions((list) => list.map((x) => (x.qid === q.qid ? { ...x, selectedOptionId: optionId } : x)));
-    saver.enqueue(q.qid, optionId);
+    // A new answer asks again how sure the student is.
+    setQuestions((list) => list.map((x) => (x.qid === q.qid ? { ...x, selectedOptionId: optionId, confidence: null } : x)));
+    saver.enqueue(q.qid, optionId, { confidence: null, language: readIn(q.qid), timeMs: charge(q.qid) });
   };
+
+  const chooseConfidence = (q: AttemptQuestion, confidence: Confidence) => {
+    if (q.locked || finished.current || sessionLost || !q.selectedOptionId) return;
+    setQuestions((list) => list.map((x) => (x.qid === q.qid ? { ...x, confidence } : x)));
+    saver.enqueue(q.qid, q.selectedOptionId, { confidence, language: readIn(q.qid), timeMs: charge(q.qid) });
+  };
+
+  const toggleLanguage = (q: AttemptQuestion, editable: boolean) => {
+    const next: ContentLanguage = (shown[q.qid] ?? 'en') === 'ta' ? 'en' : 'ta';
+    setShown((m) => ({ ...m, [q.qid]: next }));
+    // An answered question records the language it is now read in (feeds the language-barrier measures).
+    if (editable && q.selectedOptionId && !q.locked && !finished.current && !sessionLost) saver.enqueue(q.qid, q.selectedOptionId, { confidence: q.confidence ?? null, language: readIn(q.qid, next), timeMs: charge(q.qid) });
+  };
+
+  // Tamil text that arrives after an answer was given: record that the question is now read in Tamil.
+  useEffect(() => {
+    if (!translations.data || finished.current || sessionLost) return;
+    questions.forEach((q, i) => {
+      if (!q.selectedOptionId || q.locked || (sequential && i !== index) || readIn(q.qid) !== 'ta' || q.language === 'ta') return;
+      saver.enqueue(q.qid, q.selectedOptionId, { confidence: q.confidence ?? null, language: 'ta', timeMs: Math.round(spent.current.get(q.qid) ?? 0) });
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runs once, when the translations arrive
+  }, [translations.data]);
 
   /** INSTANT feedback: lock the answer and show the server's verdict. */
   const check = async (q: AttemptQuestion) => {
@@ -273,7 +328,7 @@ function ExamRunner({ view, reload }: { view: AttemptView & { receivedAt: number
     setChecking(true);
     try {
       await saver.drain();
-      const r = await examApi.answer<SaveResult>(attemptId, { questionId: q.qid, selectedOptionId: q.selectedOptionId, lock: true, seq: nextSeq() });
+      const r = await examApi.answer<SaveResult>(attemptId, { questionId: q.qid, selectedOptionId: q.selectedOptionId, lock: true, seq: nextSeq(), confidence: q.confidence ?? null, language: readIn(q.qid), timeMs: charge(q.qid) });
       setQuestions((list) => list.map((x) => (x.qid === q.qid ? { ...x, ...r.question } : x)));
     } catch (e) {
       if (isRetryable(e)) toast.error('Couldn’t check your answer. Check your connection and try again.');
@@ -297,6 +352,7 @@ function ExamRunner({ view, reload }: { view: AttemptView & { receivedAt: number
 
   const goTo = async (i: number) => {
     if (i < 0 || i >= questions.length || i === index) return;
+    if (one && questions[index]) charge(questions[index].qid);
     if (!sequential) {
       setIndex(i);
       examApi.navigate(attemptId, i).catch((e) => !isRetryable(e) && handleFatal(e)); // position only, for recovery
@@ -448,20 +504,32 @@ function ExamRunner({ view, reload }: { view: AttemptView & { receivedAt: number
 
   const answered = questions.filter((x) => x.selectedOptionId).length;
   const reviewCount = questions.filter((x) => x.markedForReview).length;
+  const withoutConfidence = questions.filter((x) => x.selectedOptionId && !x.confidence).length;
   const current = questions[index];
   const terminatePolicy = view.violationPolicy === 'TERMINATE_ATTEMPT';
   const blockedByFullscreen = needsFullscreen && !fullscreen;
 
   const renderQuestion = (q: AttemptQuestion, i: number) => {
     const frozen = q.locked || (sequential && i !== index);
+    const lang = shown[q.qid] ?? 'en';
+    const tamil = lang === 'ta' ? translations.data?.items[q.qid] : undefined;
+    const tamilMissing = lang === 'ta' && translations.isSuccess && !tamil;
+    // The Tamil text replaces only what is displayed; ids, answers and saving are unchanged.
+    const display = tamil ? { ...q, question: tamil.question, options: tamil.options } : q;
+    const textLang: ContentLanguage = tamil ? 'ta' : 'en';
     return (
       <article key={q.qid} id={`exam-q-${i}`} className="surface scroll-mt-28 p-5 sm:p-6" aria-labelledby={`qt-${q.qid}`}>
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-[12.5px] text-ink-muted">
           <span>Question {i + 1} of {questions.length} · {q.topic}</span>
-          <span>{q.marks} mark{q.marks === 1 ? '' : 's'}{view.negativeMarking ? ` · −${view.negativeMarking} if wrong` : ''}</span>
+          <span className="flex items-center gap-2">
+            <span>{q.marks} mark{q.marks === 1 ? '' : 's'}{view.negativeMarking ? ` · −${view.negativeMarking} if wrong` : ''}</span>
+            <ReadInTamilButton lang={lang} loading={lang === 'ta' && translations.isLoading} onToggle={() => toggleLanguage(q, !frozen)} />
+          </span>
         </div>
-        <h2 id={`qt-${q.qid}`} className="text-[17px] font-medium leading-snug sm:text-[18px]">{q.question}</h2>
-        <OptionList q={q} name={`q-${q.qid}`} disabled={frozen} onSelect={(id) => select(q, id)} />
+        {tamilMissing && <p className="mb-2 text-[13px] text-ink-muted" role="status">{tamilPendingText}</p>}
+        <h2 id={`qt-${q.qid}`} className="text-[17px] font-medium leading-snug sm:text-[18px]" {...langProps(textLang)}>{display.question}</h2>
+        <div {...langProps(textLang)}><OptionList q={display} name={`q-${q.qid}`} disabled={frozen} onSelect={(id) => select(q, id)} /></div>
+        {q.selectedOptionId && !q.feedback && <ConfidencePicker value={q.confidence} onChange={(c) => chooseConfidence(q, c)} disabled={frozen} lang={textLang} name={`conf-${q.qid}`} />}
         {q.feedback && <FeedbackPanel q={q} feedback={q.feedback} />}
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
           {!sequential ? (
@@ -470,7 +538,7 @@ function ExamRunner({ view, reload }: { view: AttemptView & { receivedAt: number
             </button>
           ) : <span />}
           {view.immediateFeedback && !q.locked && (
-            <Button size="sm" variant="secondary" disabled={!q.selectedOptionId || frozen} loading={checking} onClick={() => check(q)}>Check answer</Button>
+            <Button size="sm" variant="secondary" disabled={!q.selectedOptionId || !q.confidence || frozen} loading={checking} onClick={() => check(q)}>Check answer</Button>
           )}
         </div>
       </article>
@@ -518,7 +586,7 @@ function ExamRunner({ view, reload }: { view: AttemptView & { receivedAt: number
           <div className="mx-auto grid max-w-6xl gap-5 px-4 py-5 sm:px-6 lg:grid-cols-[minmax(0,1fr)_260px]">
             <main className="min-w-0 space-y-4">
               {sequential && <Notice tone="forest">Questions are answered in order. When you move on, you can’t return to earlier questions.</Notice>}
-              {view.immediateFeedback && <Notice tone="forest">Select an answer and choose <strong>Check answer</strong> to see feedback. Checked answers can’t be changed.</Notice>}
+              {view.immediateFeedback && <Notice tone="forest">Select an answer, say how sure you are, and choose <strong>Check answer</strong> to see feedback. Checked answers can’t be changed.</Notice>}
               {one ? (
                 <>
                   {renderQuestion(current, index)}
@@ -588,6 +656,7 @@ function ExamRunner({ view, reload }: { view: AttemptView & { receivedAt: number
           <>
             <p>{answered < questions.length ? `You have ${questions.length - answered} unanswered question${questions.length - answered === 1 ? '' : 's'}. Unanswered questions score zero.` : 'You’ve answered every question.'}</p>
             {reviewCount > 0 && <p className="mt-1.5">{reviewCount} question{reviewCount === 1 ? ' is' : 's are'} marked for review.</p>}
+            {withoutConfidence > 0 && <p className="mt-1.5">{withoutConfidence} answer{withoutConfidence === 1 ? ' doesn’t' : 's don’t'} say how sure you were (Sure, Not sure or Guessed). Your feedback is better when you do.</p>}
             <p className="mt-1.5">You can’t change answers after submitting.</p>
           </>
         }

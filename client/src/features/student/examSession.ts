@@ -1,4 +1,4 @@
-import { EXAM_SESSION_HEADER, type ExamSessionResponse, type ViolationResponse, type ViolationType } from '@portal/shared';
+import { EXAM_SESSION_HEADER, type Confidence, type ContentLanguage, type ExamSessionResponse, type ViolationResponse, type ViolationType } from '@portal/shared';
 import { ApiError, api, apiRequest } from '@/lib/api';
 
 /**
@@ -19,7 +19,7 @@ const write = <T>(method: 'POST' | 'PUT', path: string, body: Json = {}) => apiR
 export const examApi = {
   start: (assignmentId: string, acceptInstructions: boolean) => api.post<ExamSessionResponse>(`/student/quizzes/${assignmentId}/start`, { sessionKey: PAGE_EXAM_KEY, acceptInstructions }),
   resume: (attemptId: string) => api.post<ExamSessionResponse>(`/student/attempts/${attemptId}/resume`, { sessionKey: PAGE_EXAM_KEY }),
-  answer: <T>(attemptId: string, body: { questionId: string; selectedOptionId: string | null; lock?: boolean; seq: number }) => write<T>('PUT', `/student/attempts/${attemptId}/answers`, body),
+  answer: <T>(attemptId: string, body: { questionId: string; selectedOptionId: string | null; lock?: boolean; seq: number } & AnswerMeta) => write<T>('PUT', `/student/attempts/${attemptId}/answers`, body),
   review: (attemptId: string, questionId: string, marked: boolean) => write('PUT', `/student/attempts/${attemptId}/review`, { questionId, marked }),
   navigate: (attemptId: string, index: number) => write<{ currentIndex: number }>('POST', `/student/attempts/${attemptId}/navigate`, { index }),
   violation: (attemptId: string, type: ViolationType, detail?: string) => write<ViolationResponse>('POST', `/student/attempts/${attemptId}/violations`, { type, clientAt: new Date().toISOString(), detail }),
@@ -34,7 +34,9 @@ let lastSeq = 0;
 export const nextSeq = () => (lastSeq = Math.max(lastSeq + 1, Date.now() * 1000));
 
 export type SaveStatus = 'saved' | 'saving' | 'retrying';
-interface Job { qid: string; selectedOptionId: string | null; seq: number }
+/** Sent with each answer: Sure / Not sure / Guessed, the language the question was read in, and device-measured time on it. */
+export type AnswerMeta = { confidence?: Confidence | null; language?: ContentLanguage; timeMs?: number };
+type Job = AnswerMeta & { qid: string; selectedOptionId: string | null; seq: number };
 
 /**
  * Autosave queue. Keeps only the latest selection per question, sends it with a sequence number
@@ -57,8 +59,9 @@ export class AnswerSaver<R = unknown> {
     return this.pending.size;
   }
 
-  enqueue(qid: string, selectedOptionId: string | null) {
-    this.pending.set(qid, { qid, selectedOptionId, seq: nextSeq() });
+  /** Queues the question's full current state; a newer call for the same question replaces an unsent one. */
+  enqueue(qid: string, selectedOptionId: string | null, meta: AnswerMeta = {}) {
+    this.pending.set(qid, { qid, selectedOptionId, ...meta, seq: nextSeq() });
     this.flush();
   }
 

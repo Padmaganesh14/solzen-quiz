@@ -1,0 +1,169 @@
+# Solzen Quiz Portal v1.0: implementation roadmap
+
+Source of truth: *Solzen Quiz Portal Developer Requirements v1.0* (15 December 2026). Section numbers below (§) refer to it.
+Requirement-by-requirement status: [v1-requirements-checklist.md](v1-requirements-checklist.md).
+
+## Principles
+
+- **Upgrade, don't rebuild.** Every change is additive until a phase explicitly replaces something, and then only behind a tested migration.
+- **Existing data stays valid.** New fields are optional with defaults; no backfill is needed to deploy a phase.
+- **No fake numbers.** Dashboards show only values computed from stored records; below the minimum sample sizes (§6 fair-use) they show counts or "not enough data".
+- **Students never trigger AI.** All AI work happens when a teacher acts (generate, assign) or in background jobs.
+- **Each phase ships on its own:** tests, typecheck and build green; documented in the phase log below.
+
+## Phases and dependencies
+
+The ten phases follow the order agreed for this upgrade. Some PDF requirements depend on a later phase; where that matters, the dependency is listed so nothing is claimed early.
+
+| Phase | Scope | Depends on | Main data changes |
+|---|---|---|---|
+| **1. Student experience** ✅ | Sure / Not sure / Guessed; four feedback cases; class-band explanations; Check yourself; what to revise; Read in Tamil; Tamil-authored feedback | none | `StudentAnswer` + confidence, language, timeMs, feedbackCase, tipType, check; `QuizAssignment.classBand`; new `FeedbackContent` |
+| **2. AI generation and caching** | Concept tag, Bloom level, class band, source page per question; 4 options / true-false / numeric; photos, DOCX, pasted text, PDF ≤ 20 MB / 50 pages with page range; Tamil OCR; SHA-256 extraction reuse; separate solver call that blocks publish; bank-first; Redis lock (60 s) + BullMQ worker; explanation reports (3 hide); teacher review of held feedback | 1; concept tags need Phase 3's concept map to be meaningful (a free-text tag is stored until then) | `Question`/`QuizVersion` metadata; `LearningMaterial.fileHash`; `FeedbackContent.reports`; Redis |
+| **3. Next-topic readiness** | Concept map with prerequisites and syllabus order; next topic pre-filled; 2 readiness questions not scored; prerequisite mastery; pre-drafted next quiz; T14 card; teacher suggestions approved by super admin | 2 (generation), concept map content from the Solzen academic team | `Concept`, `ConceptSuggestion`; quiz `nextTopicConceptId`; question `isReadiness` |
+| **4. Teacher app** | Today / Results / Classes; under-5-minute flow; automatic draft saving; tomorrow's plan; students to talk to; readiness card; reteach tags; T1-T14 | 1, 3, **7** (T1-T14 must be computed from the event log, §7) | `ReteachTag`, `ParameterValue` |
+| **5. Management dashboard** | M1-M12; this week's classes/teachers needing support; fair-use rules (20 students, 4 quizzes, 24 h teacher-first, ≥ 20 answers per item, no ranking) | 4, 7, 8 | school targets |
+| **6. Super admin** | Schools, users, concept-map approval, question bank review, every threshold and time limit as a setting, AI calls / cache hit / cost per school per month, errors | 2, 3 | settings schema for all §6 thresholds |
+| **7. Event log and analytics** | Append-only events (§7 types), `POST /events` idempotent by event_id, device offline queue with original timestamps, nightly pseudonymous Parquet export | none; **recommended before Phase 4** | `Event` (append-only), export job, object storage |
+| **8. Automatic re-check** | 3-5 questions 7-10 days later on wrong/guessed concepts + class weak concepts; feeds T5, T6, M4, M9 | 1 (feedback cases already stored), 7 | `Recheck` |
+| **9. UI/UX redesign** | §2 design system, PWA, 16 px body, one sans family, 150-200 ms motion, no decorative art; decision on gamification and exam mode | all screens exist | none |
+| **10. Security, performance, testing** | DPDP consent and exemption gating; school code + PIN for Class 6-8; retention; load test (500 submits/min, 45 concurrent → 1 AI call); answer-key accuracy test set (450 questions); 5-teacher usability test | all | `Consent` |
+
+**Recommended ordering change:** run Phase 7 (event log) before Phase 4. §7 requires every parameter to be computable from the event log; building T1-T14 on the current collections first would mean rewriting them.
+
+## Target architecture: migration strategy
+
+The PDF's stack (§9) is Next.js, NestJS, PostgreSQL 16 + pgvector with row-level security, Redis + BullMQ, S3-compatible storage, OpenAI behind an AIProvider interface, India-region hosting. The current stack is React/Vite, Express, MongoDB Atlas, Gemini, Vercel + Render.
+
+Not every swap pays for itself. Ranked by how much each one is needed for a PDF requirement:
+
+| Change | Needed for | When | Notes |
+|---|---|---|---|
+| Redis + BullMQ | §8 per-key lock (45 requests → 1 call), durable AI jobs, re-check scheduler, nightly export | Phase 2 | Additive: Render Key Value or Upstash (India region needs checking); a separate worker process |
+| S3-compatible storage | Files, Parquet exports | Phase 2/7 | `STORAGE_DRIVER=s3` already implemented; switch config, migrate GridFS files with a script |
+| OpenAI as default provider | §9 | Any time (config) | `AI_PROVIDER=openai`; the `QuizGenerator` interface is the AIProvider; Gemini stays as an alternative |
+| India-region hosting | §9, DPDP | Before pilot | Atlas and AWS have Mumbai; Render's regions should be checked (likely no India region) |
+| PostgreSQL 16 + pgvector + RLS | §9 RLS on school_id; §8 embedding reuse (≥ 0.95); SQL analytics for 26 parameters | Dedicated migration after Phase 7 | Largest change: see below |
+| NestJS | §9 | With or after Postgres | Mostly a structural port; services are framework-independent TypeScript |
+| Next.js | §9 | Phase 9 or later | Least benefit for an authenticated PWA; Vite + a PWA plugin meets §11 page-weight targets. Decision for the founder |
+
+### MongoDB → PostgreSQL plan (not started; requires approval)
+
+1. **Schema.** Postgres tables per §9, with `school_id` on every tenant table and RLS policies. Every Mongo `_id` keeps a row in an `id_map(collection, mongo_id, uuid)` table so links and audit references survive.
+2. **Mapping.**
+
+| Mongo collection | Postgres table(s) |
+|---|---|
+| Institution | schools |
+| User (+ new consent records) | users, consents |
+| Session, AuthToken | sessions, auth_tokens |
+| Subject, Class, Enrollment, Class.teacherIds | subjects, class_sections, enrollments, teaching_assignments |
+| Question | questions, question_versions, options |
+| Quiz, QuizVersion | quizzes, quiz_versions, quiz_items (+ question_versions, options for snapshots) |
+| QuizAssignment | assignments |
+| QuizAttempt, StudentAnswer | attempts, responses |
+| LearningMaterial | source_documents, source_chunks |
+| QuizGenerationCache, FeedbackContent | ai_cache (kind = question_set / feedback) |
+| GenerationJob | ai_jobs (history; live jobs move to BullMQ) |
+| AIUsageLog | ai_usage |
+| AuditLog, Notification, PlatformSetting | audit_log, notifications, settings |
+| ConceptMastery | concept_mastery (recomputable from events) |
+| ReviewItem, PracticeSession, Recommendation | kept as tables or retired: decision with gamification |
+| StudentStats, XpEvent, GamificationActivity, StudentBadge, StudentMission, DailyProblem, DailyProblemResponse | gamification_* or retired: decision pending (§2 "not a game") |
+
+3. **Backup first.** Atlas on-demand snapshot plus `mongodump` to encrypted object storage, kept at least 30 days after cut-over.
+4. **ETL.** An idempotent, re-runnable script (Mongo → Postgres), per tenant, in dependency order.
+5. **Validation** (automated, must pass before cut-over): row counts per collection and per school; foreign-key integrity; sampled field-level checksums; scores recomputed from responses equal stored scores; the tenant-isolation test suite run against Postgres.
+6. **Staging rehearsal** on a restored Atlas snapshot, timed, at least twice.
+7. **Cut-over:** short read-only window, final incremental ETL, switch the API, smoke tests per role.
+8. **Rollback:** the old API and MongoDB stay deployable. Writes made after cut-over would be lost on rollback unless a reverse sync is built; the decision on reverse sync is part of approval.
+9. MongoDB is deleted only after production sign-off and the retention period.
+
+## Phase log
+
+### Phase 1: Student experience (done)
+
+**Audit corrections (2026-12-19).** A review of the first version found defects its tests had missed. All are fixed, each with a regression test unless noted:
+
+- Options or questions differing only in symbol case, powers or fractions shared feedback (a student choosing "Co" got the explanation for "CO").
+- Tamil tips could repeat the same type, because English and Tamil content offered different types.
+- "A. Paris" or "Paris." was treated as disagreeing with the key "Paris", so good feedback was held back.
+- Missing Tamil feedback fell back to the interim text even when English feedback was ready.
+- Tamil was recorded as the reading language when the student was shown English (would have skewed T11/M11).
+- A "Check yourself" choice carried over to the other language's different question.
+- The revise line, check question and tips skipped some band or Tamil checks.
+- The generation lock (10 min) could expire during a slow build with retries (about 12 min), allowing duplicate AI calls.
+- Every restart counted stored feedback as new cache hits, ignored the retry back-off, and started all open quizzes' builds at once.
+- Class times and batch numbers could be read as the class ("Grade XI - 6 PM" became Class 6).
+- Time on a question restarted from zero when an attempt was resumed (server side tested).
+- Opening another attempt's result briefly showed the previous one (no dedicated test).
+
+**Delivered**
+
+- **Confidence** (§5): after choosing an answer the student taps Sure, Not sure or Guessed. Saved on the server with the answer, the language the question was read in, and device-measured time on the question. Changing the answer asks again. Confidence without an answer is rejected.
+- **Four feedback cases** (§5), chosen on the server when the attempt is graded and stored per answer (`feedbackCase`):
+  - Right + Sure: one tip.
+  - Right + Not sure/Guessed: why it is right in 2-3 steps, plus a tip.
+  - Wrong + Sure: an explanation built on the wrong idea behind the chosen option (your thinking, the idea, a worked step), Check yourself, what to revise next.
+  - Wrong + Not sure/Guessed: a simpler explanation from the basics, a worked step, the building block to revise, Check yourself, what to revise next.
+  - No confidence given counts as Not sure (the fuller explanation).
+- **Verdict** "Not quite. The answer is B." / "Correct. The answer is A.", with no judgemental words.
+- **Tip rotation:** a student never gets the same type twice in a row (persisted, so stable across views and languages). Each question has three tips whose types are fixed per class band (`BAND_TIP_TYPES`), so English and Tamil always offer the same ones; all six §5 types are used across the bands.
+- **Class bands** 6-8 / 9-10 / 11-12 from the class's grade level or name (default 9-10), fixed on the assignment. The prompt follows the §5 band table; code checks word range, longest sentence and banned words. A failure is regenerated once; a second failure is held for teacher review (`needs_review`) and never shown.
+- **Answer-key safety:** the same AI call solves the question; if its answer differs from the key the content is `disputed` and not shown. The prompt contains the key (the same call must explain it), so this is a consistency check, **not** an independent verification; the separate solver call of §3 is Phase 2.
+- **Generated once, stored, reused** (§8): one AI call per question × band × language when a quiz is assigned. Key = SHA-256(question fingerprint, band, language, variant, prompt version). The fingerprint follows §8: NFKC, case, spaces, numbers, units, options sorted, correct answer included. One deliberate refinement: case is ignored in ordinary words but kept in symbols (CO / Co, mW / MW), and powers and fractions are marked (10² is not 102), because §8 warns that a wrong reuse shows a child a wrong explanation. Content is shared across schools; a second class in the same band costs no AI calls. **A student's submit or result view never calls the AI** (tested).
+- **AI down** (§8): 3 tries per call, then interim feedback (the teacher-approved explanation) and a background sweeper that keeps retrying with back-off. Abandoned locks are taken over; a builder renews its lock before every provider call and stops if it has lost it. After a restart, open assignments are resumed one quiz at a time.
+- **Teacher edits win:** content stored with `source = teacher` is never overwritten or regenerated.
+- **Read in Tamil** (§5): a button on every question shows Tamil stem and options from stored content (no answer data in that response; tested). The language saved with the answer is the one actually on screen (English when the Tamil isn't ready).
+- **Tamil feedback:** a separate AI call per question writes Tamil feedback in Tamil (not translated word for word), checked for Tamil script in every field. If the Tamil isn't ready, the personalised feedback is shown in English with a note. The result page has an English / தமிழ் switch. Noto Sans Tamil is applied to all `lang="ta"` text.
+- **Check yourself:** answered once, graded on the server, stored per answer (feeds T13 later).
+
+**Preserved (verified by the existing test suites):** server-side grading, no answers before submit, autosave with sequence numbers, resume after reload, server timers and auto-submit, immutable quiz versions, exam mode, gamification, mastery, tenant isolation.
+
+**Files**
+
+| Area | Files |
+|---|---|
+| Shared | `shared/src/schemas/feedback.ts` (new), `shared/src/schemas/quiz.ts`, `shared/src/index.ts` |
+| Models | `server/src/models/Feedback.ts` (new), `server/src/models/Quiz.ts`, `server/src/models/index.ts` |
+| Services | `server/src/services/feedback/prompt.ts`, `validate.ts`, `service.ts`, `view.ts` (new); `server/src/services/ai/fingerprint.ts` (new); `server/src/services/ai/generator.ts`; `server/src/services/exam.ts` |
+| Routes, startup | `server/src/modules/student/student.routes.ts`, `server/src/modules/teacher/teacher.routes.ts`, `server/src/server.ts` |
+| Client | `client/src/features/student/feedbackUi.tsx` (new), `QuizAttempt.tsx`, `examSession.ts`, `pages.tsx`; `client/src/styles.css`; `client/index.html` |
+| Tests | `server/test/feedback.test.ts`, `server/test/feedback-rules.test.ts`, `client/test/feedback.test.tsx` (new); `server/test/learning.test.ts` (one line: the hand-built provider object gains the new method) |
+
+**Database changes** (MongoDB; additive, no backfill, no destructive change)
+
+- `studentanswers`: `confidence`, `language` (default `en`), `timeMs`, `feedbackCase`, `tipType`, `tipAssignedAt`, `check`; new partial index `{studentId, tipAssignedAt}`.
+- `quizassignments`: `classBand` (null on older assignments).
+- New collection `feedbackcontents`: unique `cacheKey`; indexes `{fingerprint, band, language}`, `{status, nextRetryAt}`.
+- Indexes are created by Mongoose on start-up (`autoIndex`), as for every other collection.
+
+**API changes** (all backward compatible)
+
+| Endpoint | Change |
+|---|---|
+| `PUT /api/student/attempts/:id/answers` | Optional `confidence` (`sure`/`not_sure`/`guessed`/null), `language` (`en`/`ta`), `timeMs`. Omitted → stored confidence unchanged. |
+| `GET /api/student/attempts/:id` | Each question also returns `confidence`, `language` and `timeMs`. |
+| `GET /api/student/attempts/:id/result?lang=en\|ta` | New optional `lang`; each answered question's `feedback.personal` holds the personalised feedback; `feedbackLanguage`. Existing fields unchanged. |
+| `GET /api/student/attempts/:id/translations?lang=ta` | **New.** Translated stems and options only. |
+| `POST /api/student/attempts/:id/check` | **New.** `{questionId, selectedOptionId, language}`; one answer per question. |
+| `POST /api/teacher/quizzes/:id/assign` | Response adds `classBand`; starts background feedback generation. |
+
+**Deployment requirements**
+
+- No new infrastructure or environment variables. AI provider configuration as today.
+- **AI cost:** each new assignment costs at most 2 calls per question per new class band (English and Tamil), and 0 when the same question was already assigned in that band anywhere. Calls are logged in `AIUsageLog` with feature `feedback_generation` (hits and misses), so they appear on the admin AI page.
+- Assignments created before this release have no class band and no generated feedback; their students get interim feedback (the existing explanation). Generating feedback for them is a deliberate, cost-bearing backfill and has not been run.
+- Generation runs inside the API process (like quiz generation today). A restart resumes open assignments' builds and the sweeper retries failures every minute. Phase 2 moves this to a BullMQ worker.
+
+**Known limitations**
+
+- The Tamil interface labels (confidence choices, section headings, verdicts) and all AI-written Tamil need review by a Tamil-speaking academic before the pilot. Tamil quality is only checked mechanically (Tamil script present).
+- Feedback that fails the class-band checks twice (`needs_review`) or is `disputed` is held back, and students get interim feedback. The teacher screen to review and correct it comes in Phase 2.
+- Only the `standard` variant: §5's "a strong student gets less hand-holding, a struggling one more" needs mastery-based variants (later phase).
+- Confidence does not yet change mastery or any parameter (§6 "Guessed right answers not counted" applies when T1 is built in Phase 4). No business logic was changed silently.
+- Quotas don't apply to feedback generation (assignment must not fail on a quota); cost is visible in usage logs.
+- Existing teacher options are unchanged: *INSTANT* feedback mode still shows correctness before submit (it conflicts with §5 "No correct answer is shown before the student submits"; decision needed), and *SCORE_ONLY* quizzes show no personalised feedback.
+- Lock is MongoDB-based (same proven pattern as quiz generation; concurrent builds make one call per key, tested). The Redis lock of §8 comes in Phase 2.
+- Device time per question is informational and approximate in list mode; time spent after the last change to an answer is not sent.
+- Wrong-idea labels typed by a teacher are part of the prompt but, as §8 defines it, not of the cache key: the first school's wording shapes the shared explanation. Decide in Phase 2, together with whether a teacher's edit applies to every school or only their own.
+- Interim feedback shows the teacher-approved explanation, not the one-line wrong idea (§8). Wrong-idea labels are currently teacher-only by design; showing them to students is a product decision.

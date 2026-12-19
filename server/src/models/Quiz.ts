@@ -1,5 +1,5 @@
 import { Schema, model, type InferSchemaType, type Types } from 'mongoose';
-import { DIFFICULTIES, NAVIGATION_POLICIES, OPTION_IDS, RECOVERY_POLICIES, SUBMISSION_REASONS, VIOLATION_POLICIES, VIOLATION_TYPES } from '@portal/shared';
+import { CLASS_BANDS, CONFIDENCE_LEVELS, CONTENT_LANGUAGES, DIFFICULTIES, FEEDBACK_CASES, NAVIGATION_POLICIES, OPTION_IDS, RECOVERY_POLICIES, SUBMISSION_REASONS, TIP_TYPES, VIOLATION_POLICIES, VIOLATION_TYPES } from '@portal/shared';
 
 // `misconceptionTag` labels what a wrong option represents. Teacher-facing only; never sent to students.
 const optionSchema = new Schema({ id: { type: String, enum: OPTION_IDS, required: true }, text: { type: String, required: true }, misconceptionTag: { type: String, maxlength: 80 } }, { _id: false });
@@ -108,6 +108,8 @@ const quizAssignmentSchema = new Schema(
     startAt: { type: Date, required: true },
     dueAt: { type: Date, required: true },
     closedAt: { type: Date, default: null },
+    /** Class band (6-8, 9-10, 11-12) the feedback is written for, fixed when the quiz is assigned. Absent on older assignments. */
+    classBand: { type: String, enum: [...CLASS_BANDS, null], default: null },
   },
   { timestamps: true },
 );
@@ -193,9 +195,28 @@ const studentAnswerSchema = new Schema(
     markedForReview: { type: Boolean, default: false },
     /** Client save sequence of the stored selection; older (retried) saves are ignored. */
     seq: { type: Number, default: 0 },
+    /* Phase 1, personalised feedback (requirements v1.0, Section 5). Absent on older answers. */
+    /** Sure, Not sure or Guessed; null when the student did not say. */
+    confidence: { type: String, enum: [...CONFIDENCE_LEVELS, null], default: null },
+    /** Language the question was shown in when answered ("Read in Tamil"; feeds T11 and M11). */
+    language: { type: String, enum: CONTENT_LANGUAGES, default: 'en' },
+    /** Device-measured time on the question (ms). Informational; never affects marks or timing. */
+    timeMs: { type: Number, default: null },
+    /** Set when the attempt is graded: one of the four feedback cases. */
+    feedbackCase: { type: String, enum: [...FEEDBACK_CASES, null], default: null },
+    /** Tip type shown for a right answer (rotated so a student never gets the same type twice in a row). */
+    tipType: { type: String, enum: [...TIP_TYPES, null], default: null },
+    tipAssignedAt: { type: Date, default: null },
+    /** The student's one answer to the "Check yourself" question after a wrong answer (feeds T13). */
+    check: {
+      type: new Schema({ selectedOptionId: String, isCorrect: Boolean, language: String, answeredAt: Date }, { _id: false }),
+      default: null,
+    },
   },
   { timestamps: true },
 );
 studentAnswerSchema.index({ attemptId: 1, qid: 1 }, { unique: true });
 studentAnswerSchema.index({ institutionId: 1, quizId: 1, qid: 1 });
+// Tip rotation looks up the student's most recent tip.
+studentAnswerSchema.index({ studentId: 1, tipAssignedAt: -1 }, { partialFilterExpression: { tipAssignedAt: { $type: 'date' } } });
 export const StudentAnswer = model('StudentAnswer', studentAnswerSchema);

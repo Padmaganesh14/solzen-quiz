@@ -7,6 +7,8 @@ import { env, isProd } from '../../config/env';
 import { AppError, serviceUnavailable } from '../../lib/errors';
 import { logger } from '../../lib/logger';
 import type { TopicPlan } from './normalize';
+import { BAND_RULES, BAND_TIP_TYPES, type TipType } from '@portal/shared';
+import { buildFeedbackPrompt, feedbackOutputSchema, type FeedbackOutput, type FeedbackParams, type FeedbackResult } from '../feedback/prompt';
 
 export interface GenerateParams {
   subject: string;
@@ -58,6 +60,8 @@ export interface QuizGenerator {
   readonly configured: boolean;
   generate(params: GenerateParams): Promise<GenerateResult>;
   advise(req: AdviceRequest): Promise<AdviceResult>;
+  /** Personalised feedback for one question, class band and language (one call per cache key). */
+  feedback(params: FeedbackParams): Promise<FeedbackResult>;
 }
 
 export type AiProvider = 'openai' | 'gemini' | 'mock';
@@ -176,6 +180,29 @@ class OpenAIGenerator implements QuizGenerator {
       throw new AppError(502, 'AI_FAILED', 'The AI provider request failed');
     }
   }
+
+  async feedback(p: FeedbackParams): Promise<FeedbackResult> {
+    if (!env.OPENAI_API_KEY) throw serviceUnavailable('AI is not configured');
+    this.client ??= new OpenAI({ apiKey: env.OPENAI_API_KEY, timeout: 120_000, maxRetries: 0 });
+    const { system, user } = buildFeedbackPrompt(p);
+    try {
+      const res = await this.client.responses.parse({
+        model: this.model,
+        temperature: 0.3,
+        input: [
+          { role: 'system', content: system },
+          { role: 'user', content: user },
+        ],
+        text: { format: zodTextFormat(feedbackOutputSchema, 'question_feedback') },
+      });
+      const parsed = res.output_parsed;
+      if (!parsed) throw new AppError(502, 'AI_RETRYABLE', 'The AI model returned no usable feedback');
+      return { output: parsed, model: res.model ?? this.model, inputTokens: res.usage?.input_tokens ?? 0, outputTokens: res.usage?.output_tokens ?? 0 };
+    } catch (err) {
+      if (err instanceof AppError) throw err;
+      throw providerError((err as { status?: number }).status);
+    }
+  }
 }
 
 const adviceSchema = z.object({ text: z.string() });
@@ -189,6 +216,7 @@ function jsonSchemaFor(schema: z.ZodType): Record<string, unknown> {
 }
 const geminiQuizSchema = jsonSchemaFor(outputSchema);
 const geminiAdviceSchema = jsonSchemaFor(adviceSchema);
+const geminiFeedbackSchema = jsonSchemaFor(feedbackOutputSchema);
 
 const BLOCK_REASONS = new Set(['SAFETY', 'RECITATION', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'SPII', 'IMAGE_SAFETY']);
 
@@ -313,6 +341,22 @@ export class GeminiGenerator implements QuizGenerator {
       throw new AppError(502, 'AI_FAILED', 'The AI provider request failed');
     }
   }
+
+  async feedback(p: FeedbackParams): Promise<FeedbackResult> {
+    const { system, user } = buildFeedbackPrompt(p);
+    try {
+      const out = await this.call(system, user, geminiFeedbackSchema, 0.3, 120_000);
+      const parsed = feedbackOutputSchema.safeParse(out.json);
+      if (!parsed.success) {
+        logger.warn({ provider: 'gemini', issue: parsed.error.issues[0]?.message, path: parsed.error.issues[0]?.path?.join('.') }, 'gemini output did not match the feedback schema');
+        throw new AppError(502, 'AI_RETRYABLE', 'The AI model returned feedback in an unexpected shape.');
+      }
+      return { output: parsed.data, model: out.model, inputTokens: out.inputTokens, outputTokens: out.outputTokens };
+    } catch (err) {
+      if (err instanceof AppError) throw err;
+      throw geminiError(err);
+    }
+  }
 }
 
 /* -------------------------------- Mock -------------------------------- */
@@ -374,6 +418,75 @@ export class MockGenerator implements QuizGenerator {
     const focus = req.user.split(/\r?\n/).find((l) => l.startsWith('- ')) ?? '- general revision';
     return { text: `[Demo] Next, focus on ${focus.slice(2).split(':')[0]}. Do your due reviews first, then a short practice set.`, model: this.model, inputTokens: 0, outputTokens: 0 };
   }
+
+  /* Feedback (Phase 1). Deterministic text that satisfies the class-band rules. */
+  feedbackCalls = 0;
+  /** Requests the mock received, so tests can assert they contain no personal data. */
+  feedbackRequests: FeedbackParams[] = [];
+  feedbackDelayMs = 0;
+  /** Throws a retryable provider error for the next N calls. */
+  feedbackFailNext = 0;
+  /** Returns explanations that are too short when this returns true (n = calls so far for the same request). */
+  feedbackInvalidWhen: ((p: FeedbackParams, n: number) => boolean) | null = null;
+  /** Returns a solution that disagrees with the answer key when this returns true. */
+  feedbackDisputeWhen: ((p: FeedbackParams) => boolean) | null = null;
+
+  async feedback(p: FeedbackParams): Promise<FeedbackResult> {
+    this.feedbackCalls++;
+    this.feedbackRequests.push(p);
+    if (this.feedbackDelayMs) await new Promise((r) => setTimeout(r, this.feedbackDelayMs));
+    if (this.feedbackFailNext > 0) {
+      this.feedbackFailNext--;
+      throw new AppError(502, 'AI_RETRYABLE', 'Simulated provider failure');
+    }
+    const same = this.feedbackRequests.filter((r) => r.question === p.question && r.language === p.language && r.band === p.band).length;
+    const invalid = Boolean(this.feedbackInvalidWhen?.(p, same));
+    const dispute = Boolean(this.feedbackDisputeWhen?.(p));
+    return { output: mockFeedback(p, { invalid, dispute }), model: this.model, inputTokens: 0, outputTokens: 0 };
+  }
+}
+
+/** Eight-word sentences, so every band's sentence limit holds; the count is chosen to land inside its word range. */
+function mockFeedback(p: FeedbackParams, opts: { invalid: boolean; dispute: boolean }): FeedbackOutput {
+  const ta = p.language === 'ta';
+  const tag = ta ? '[டெமோ]' : '[Demo]';
+  const sentence = (k: number) => (ta ? `${tag} படி ${k}: இந்த கருத்தை கவனமாக மீண்டும் பார்க்கவும்.` : `${tag} Step ${k} shows how this idea works.`);
+  const para = (from: number, n: number) => Array.from({ length: n }, (_, i) => sentence(from + i)).join(' ');
+  const rules = BAND_RULES[p.band];
+  const total = opts.invalid ? 1 : Math.round((rules.minWords + rules.maxWords) / 2 / 8);
+  const a = Math.max(1, Math.floor(total / 3));
+  const b = Math.max(1, Math.floor(total / 3));
+  const c = Math.max(1, total - a - b);
+  const tipText: Record<TipType, [en: string, ta: string]> = {
+    faster_method: ['Faster method: check the units first.', 'வேகமான வழி: முதலில் அலகுகளை சரிபார்க்கவும்.'],
+    trap_to_avoid: ['Trap to avoid: watch the sign.', 'கவனிக்க வேண்டிய பொறி: குறியை தவறவிடாதீர்கள்.'],
+    self_check: ['Self-check: put your answer back in.', 'சுய சோதனை: விடையை மீண்டும் பொருத்திப் பாருங்கள்.'],
+    next_chapter: ['Next chapter: this idea returns there.', 'அடுத்த பாடம்: இந்த கருத்து அங்கும் வரும்.'],
+    real_life: ['Real life: look for this at home.', 'அன்றாட வாழ்வு: இதை வீட்டில் கவனியுங்கள்.'],
+    exam_pattern: ['Exam pattern: expect this in two steps.', 'தேர்வு முறை: இது இரண்டு படிகளில் வரும்.'],
+  };
+  const correct = p.options.find((o) => o.id === p.correctOptionId);
+  const wrong = p.options.find((o) => o.id !== p.correctOptionId);
+  return {
+    solvedAnswerText: (opts.dispute ? wrong?.text : correct?.text) ?? '',
+    translation: { question: ta ? `${tag} தமிழில்: ${p.question}` : p.question, options: p.options.map((o) => ({ id: o.id, text: ta ? `${tag} ${o.text}` : o.text })) },
+    tips: BAND_TIP_TYPES[p.band].map((type) => ({ type, text: `${tag} ${tipText[type][ta ? 1 : 0]}` })),
+    whyRight: [ta ? `${tag} முதல் படி: கொடுக்கப்பட்டதை எழுதவும்.` : `${tag} First, write down what is given.`, ta ? `${tag} இரண்டாம் படி: விதியைப் பயன்படுத்தவும்.` : `${tag} Then apply the rule to it.`],
+    wrongOptions: p.options.filter((o) => o.id !== p.correctOptionId).map((o) => ({ optionId: o.id, yourThinking: para(1, a), theIdea: para(1 + a, b), workedStep: para(1 + a + b, c) })),
+    basics: { theIdea: para(1, a), workedStep: para(1 + a, b), buildingBlock: para(1 + a + b, c) },
+    checkQuestion: {
+      question: ta ? `${tag} சரிபார்ப்பு கேள்வி: ${p.topic}` : `${tag} Check yourself on ${p.topic}: which is right?`,
+      options: [
+        { id: 'A', text: ta ? `${tag} சரியான கூற்று` : `${tag} The accurate statement` },
+        { id: 'B', text: ta ? `${tag} தவறான கூற்று 1` : `${tag} Wrong statement one` },
+        { id: 'C', text: ta ? `${tag} தவறான கூற்று 2` : `${tag} Wrong statement two` },
+        { id: 'D', text: ta ? `${tag} தவறான கூற்று 3` : `${tag} Wrong statement three` },
+      ],
+      correctOptionId: 'A',
+      explanation: ta ? `${tag} A சரியானது, ஏனெனில் அது விதியைப் பின்பற்றுகிறது.` : `${tag} A follows the rule, so it is right.`,
+    },
+    revise: ta ? `${tag} ${p.topic} பாடத்தை மீண்டும் படிக்கவும்.` : `${tag} Revise ${p.topic}.`,
+  };
 }
 
 let instance: QuizGenerator | null = null;
