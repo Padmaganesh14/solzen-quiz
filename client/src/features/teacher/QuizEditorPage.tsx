@@ -217,6 +217,7 @@ export function QuizEditorPage() {
                   <li key={a.id}><Link to={`/teacher/analytics?assignment=${a.id}`} className="font-medium text-forest hover:underline">{a.className}</Link><span className="text-ink-muted"> · {a.students} students · due {formatDateTime(a.dueAt)}</span></li>
                 ))}
               </ul>
+              <Link to={`/teacher/quizzes/${quiz.id}/explanations`} className="mt-3 inline-block text-[13.5px] font-medium text-forest hover:underline">Review explanations</Link>
             </Card>
           )}
         </aside>

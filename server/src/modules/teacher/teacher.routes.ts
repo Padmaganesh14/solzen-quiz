@@ -3,7 +3,7 @@ import { Router, type Request } from 'express';
 import multer from 'multer';
 import mongoose, { Types } from 'mongoose';
 import { z } from 'zod';
-import { type ClassBand, assignQuizSchema, confirmAnswerSchema, misconceptionQuerySchema, normalizeMisconceptionTag, dailyProblemDateQuerySchema, dailyProblemOverrideSchema, generationRequestSchema, objectIdSchema, questionSchema, quizSettingsSchema, readPagesSchema, pastedTextSchema, MAX_PDF_MB, MAX_PHOTOS, type GenerationRequest } from '@portal/shared';
+import { type ClassBand, assignQuizSchema, confirmAnswerSchema, misconceptionQuerySchema, normalizeMisconceptionTag, dailyProblemDateQuerySchema, dailyProblemOverrideSchema, generationRequestSchema, objectIdSchema, questionSchema, quizSettingsSchema, readPagesSchema, pastedTextSchema, feedbackEditSchema, MAX_PDF_MB, MAX_PHOTOS, type GenerationRequest } from '@portal/shared';
 import { AppError, badRequest, conflict, notFound } from '../../lib/errors';
 import { ah, ok } from '../../lib/http';
 import { guard, tenantOf } from '../../middleware/auth';
@@ -14,6 +14,7 @@ import { aggregateSummaries, attachNames, bestAttempts, studentSummaries } from 
 import { assignmentStatus } from '../../services/assignments';
 import { audit } from '../../services/audit';
 import { regenerateOne, startGeneration } from '../../services/ai/generation';
+import { discardSchoolFeedback, feedbackReview, keepReportedFeedback, saveSchoolFeedback } from '../../services/feedback/review';
 import { bandForClass, queueFeedbackBuild } from '../../services/feedback/service';
 import { generator } from '../../services/ai/generator';
 import { answerChecksFor, blockedMessage, blockingAnswerChecks, queueAnswerChecks, type CheckableQuestion } from '../../services/ai/answerCheck';
@@ -488,6 +489,52 @@ teacherRouter.post(
     if (!set.matchedCount) throw conflict(changed);
     await audit(req, { action: 'quiz.answer_confirmed', targetType: 'Quiz', targetId: quiz._id, summary: `Confirmed answer ${q.correctOptionId} for question ${quiz.questions.indexOf(q) + 1} of ${quiz.title}` });
     ok(res, { qid: q.qid, status: 'confirmed' });
+  }),
+);
+
+/* Explanations: what students see after a quiz. Edits apply only to the teacher's own school. */
+async function explanationScope(req: Request) {
+  const { ctx, quiz } = await ownQuiz(req);
+  return { scope: { institutionId: ctx.institutionId, teacherId: ctx.userId, quizId: quiz._id }, quiz };
+}
+const explanationKey = (req: Request) => z.string().regex(/^[0-9a-f]{64}$/).parse(req.params.key);
+
+teacherRouter.get(
+  '/quizzes/:id/explanations',
+  ah(async (req, res) => {
+    const { scope, quiz } = await explanationScope(req);
+    ok(res, { title: quiz.title, items: await feedbackReview(scope) });
+  }),
+);
+
+teacherRouter.put(
+  '/quizzes/:id/explanations/:key',
+  validate(feedbackEditSchema),
+  ah(async (req, res) => {
+    const { scope, quiz } = await explanationScope(req);
+    const item = await saveSchoolFeedback(scope, explanationKey(req), req.body);
+    await audit(req, { action: 'feedback.edited', targetType: 'Quiz', targetId: quiz._id, summary: `Edited the explanation of question ${item.number} of ${quiz.title}` });
+    ok(res, { item });
+  }),
+);
+
+teacherRouter.post(
+  '/quizzes/:id/explanations/:key/keep',
+  ah(async (req, res) => {
+    const { scope, quiz } = await explanationScope(req);
+    const item = await keepReportedFeedback(scope, explanationKey(req));
+    await audit(req, { action: 'feedback.kept', targetType: 'Quiz', targetId: quiz._id, summary: `Kept the reported explanation of question ${item.number} of ${quiz.title}` });
+    ok(res, { item });
+  }),
+);
+
+teacherRouter.delete(
+  '/quizzes/:id/explanations/:key',
+  ah(async (req, res) => {
+    const { scope, quiz } = await explanationScope(req);
+    const item = await discardSchoolFeedback(scope, explanationKey(req));
+    await audit(req, { action: 'feedback.reverted', targetType: 'Quiz', targetId: quiz._id, summary: `Went back to the shared explanation of question ${item.number} of ${quiz.title}` });
+    ok(res, { item });
   }),
 );
 

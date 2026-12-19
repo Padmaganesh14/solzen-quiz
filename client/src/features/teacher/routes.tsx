@@ -2,6 +2,7 @@ import { Navigate, Route, Routes } from 'react-router-dom';
 import { InAppNotFound } from '@/features/common/ErrorPages';
 import { AssignmentsPage, MaterialsPage, QuizzesPage, TeacherAnalyticsPage, TeacherDashboard, TeacherStudentsPage } from './pages';
 import { EngagementPage } from './EngagementPage';
+import { ExplanationsPage } from './ExplanationsPage';
 import { MasteryPage } from './MasteryPage';
 import { QuizBuilderPage } from './QuizBuilderPage';
 import { QuizEditorPage } from './QuizEditorPage';
@@ -15,6 +16,7 @@ export default function TeacherRoutes() {
       <Route path="quizzes" element={<QuizzesPage />} />
       <Route path="quizzes/create" element={<QuizBuilderPage />} />
       <Route path="quizzes/:id/edit" element={<QuizEditorPage />} />
+      <Route path="quizzes/:id/explanations" element={<ExplanationsPage />} />
       <Route path="assignments" element={<AssignmentsPage />} />
       <Route path="students" element={<TeacherStudentsPage />} />
       <Route path="analytics" element={<TeacherAnalyticsPage />} />

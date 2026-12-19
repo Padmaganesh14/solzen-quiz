@@ -13,6 +13,8 @@ import { randomToken, safeEqual, sha256 } from '../lib/crypto';
 import { logger } from '../lib/logger';
 import { QuizAssignment, QuizAttempt, QuizVersion, StudentAnswer, type QuizAssignmentDoc, type QuizVersionDoc } from '../models';
 import { DEFAULT_CLASS_BAND, type ClassBand } from '@portal/shared';
+import { reportFeedback } from './feedback/review';
+import { notify } from './notify';
 import { loadFeedback, servable, type VersionQuestion } from './feedback/service';
 import { assignTips, personalFeedback, type AnswerState } from './feedback/view';
 import { fingerprintText } from './ai/fingerprint';
@@ -460,11 +462,12 @@ async function bandOf(attempt: { assignmentId: Types.ObjectId }): Promise<{ band
 }
 
 /** Stored, servable feedback in both languages for the questions of a version. Never generates. */
-async function feedbackFor(v: Version, band: ClassBand) {
+async function feedbackFor(institutionId: Types.ObjectId, v: Version, band: ClassBand) {
   const qs = v.questions as unknown as VersionQuestion[];
-  const [en, ta] = await Promise.all([loadFeedback(qs, band, 'en'), loadFeedback(qs, band, 'ta')]);
+  const [en, ta] = await Promise.all([loadFeedback(institutionId, qs, band, 'en'), loadFeedback(institutionId, qs, band, 'ta')]);
   const pick = (m: typeof en) => new Map(qs.map((q) => [q.qid, servable(m.get(q.qid))]));
-  return { en: pick(en), ta: pick(ta) };
+  const reportedBy = (studentId: Types.ObjectId, qid: string, lang: ContentLanguage) => Boolean((lang === 'ta' ? ta : en).get(qid)?.reporterIds.some((id) => id.equals(studentId)));
+  return { en: pick(en), ta: pick(ta), reportedBy };
 }
 
 export async function resultView(attempt: Attempt, v: Version, language: ContentLanguage = 'en') {
@@ -474,7 +477,7 @@ export async function resultView(attempt: Attempt, v: Version, language: Content
     bandOf(attempt),
   ]);
   const byQid = new Map(answers.map((a) => [a.qid, a as unknown as AnswerRow & AnswerState]));
-  const content = await feedbackFor(v, band);
+  const content = await feedbackFor(attempt.institutionId, v, band);
   // Tip rotation (Section 5); persisted, so later views show the same tips. Tips hidden by the answer policy don't count.
   if (v.showCorrectAnswers) await assignTips(attempt._id, attempt.studentId, v.questions.map((q) => q.qid), [...byQid.values()], new Map(v.questions.map((q) => [q.qid, content.en.get(q.qid) ?? content.ta.get(q.qid) ?? null])));
   const topics = attempt.topicStats.map((t) => ({ name: t.topic ?? 'General', correct: t.correct ?? 0, total: t.total ?? 0, accuracy: t.total ? ((t.correct ?? 0) / t.total) * 100 : 0 })).sort((x, y) => y.accuracy - x.accuracy);
@@ -522,6 +525,7 @@ export async function resultView(attempt: Attempt, v: Version, language: Content
       const own = content[contentLang].get(q.qid) ?? null;
       const checkLang = (ans?.check?.language ?? null) as ContentLanguage | null;
       const personal = personalFeedback(q, ans, own, contentLang, { checkContent: checkLang ? content[checkLang].get(q.qid) ?? null : null });
+      if (personal?.source === 'ai' && content.reportedBy(attempt.studentId, q.qid, contentLang)) personal.reported = true;
       return { ...view, feedback: { ...view.feedback, personal } };
     }),
   };
@@ -533,14 +537,16 @@ export async function resultView(attempt: Attempt, v: Version, language: Content
  */
 export async function translationsView(attempt: Attempt, v: Version, language: ContentLanguage) {
   const { band } = await bandOf(attempt);
-  const stored = await loadFeedback(v.questions as unknown as VersionQuestion[], band, language);
+  const stored = await loadFeedback(attempt.institutionId, v.questions as unknown as VersionQuestion[], band, language);
   const items: Record<string, { question: string; options: Array<{ id: string; text: string }> }> = {};
   for (const q of v.questions) {
-    const c = servable(stored.get(q.qid));
-    if (!c) continue;
+    // A reported explanation says nothing about the translated question, which stays available.
+    const f = stored.get(q.qid);
+    const c = servable(f && { ...f, hidden: false });
+    if (!c?.translation.question) continue;
     // Matched like the cache key, so a reused question written with other spacing or case still lines up.
     const byText = new Map(c.translation.options.map((o) => [fingerprintText(o.sourceText), o.text]));
-    if (q.options.some((o) => !byText.has(fingerprintText(o.text)))) continue;
+    if (q.options.some((o) => !byText.get(fingerprintText(o.text)))) continue;
     items[q.qid] = { question: c.translation.question, options: q.options.map((o) => ({ id: o.id, text: byText.get(fingerprintText(o.text))! })) };
   }
   return { language, items, missing: v.questions.length - Object.keys(items).length };
@@ -558,7 +564,7 @@ export async function answerCheck(attempt: Attempt, v: Version, body: { question
   if (!ans || ans.isCorrect !== false) throw badRequest('There is no check question for this answer');
   const lang = (ans.check?.language as ContentLanguage | undefined) ?? body.language;
   const { band } = await bandOf(attempt);
-  const content = servable((await loadFeedback([q as unknown as VersionQuestion], band, lang)).get(q.qid));
+  const content = servable((await loadFeedback(attempt.institutionId, [q as unknown as VersionQuestion], band, lang)).get(q.qid));
   if (!content) throw conflict('The check question is not ready yet');
   const c = content.check;
   const result = (selectedOptionId: string, isCorrect: boolean) => ({ questionId: q.qid, language: lang, selectedOptionId, isCorrect, correctOptionId: c.correctOptionId, explanation: c.explanation, alreadyAnswered: Boolean(ans.check?.selectedOptionId) });
@@ -571,4 +577,28 @@ export async function answerCheck(attempt: Attempt, v: Version, body: { question
     return { ...result(fresh.check!.selectedOptionId!, Boolean(fresh.check!.isCorrect)), alreadyAnswered: true };
   }
   return result(body.selectedOptionId, isCorrect);
+}
+
+/** A student says an explanation is wrong. Three reports in a school hide it there until a teacher corrects or keeps it. */
+export async function reportExplanation(attempt: Attempt, v: Version, body: { questionId: string; language: ContentLanguage }) {
+  if (attempt.status !== 'submitted') throw conflict('Submit the quiz first');
+  const q = v.questions[questionIndex(v, body.questionId)] as unknown as VersionQuestion;
+  if (!v.showCorrectAnswers) throw forbidden('Feedback is not available for this quiz');
+  const { band } = await bandOf(attempt);
+  if (!servable((await loadFeedback(attempt.institutionId, [q], band, body.language)).get(q.qid))) throw conflict('This explanation is no longer shown');
+  const { hidden } = await reportFeedback(attempt.institutionId, attempt.studentId, q, band, body.language);
+  if (hidden) await tellTeacherAboutReports(attempt, v.title);
+  return { reported: true };
+}
+
+async function tellTeacherAboutReports(attempt: Attempt, title: string) {
+  const a = await QuizAssignment.findById(attempt.assignmentId).select('teacherId quizId').lean();
+  if (!a) return;
+  await notify([a.teacherId], {
+    institutionId: attempt.institutionId,
+    type: 'feedback_reported',
+    title: 'Check an explanation',
+    body: `Students reported an explanation in ${title}. It is hidden until you correct or keep it.`,
+    link: `/teacher/quizzes/${a.quizId}/explanations`,
+  });
 }

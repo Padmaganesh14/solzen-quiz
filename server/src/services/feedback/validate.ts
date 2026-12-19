@@ -44,6 +44,25 @@ export function solvesToKey(solved: string, q: QuestionSnapshot): boolean {
   return letter === q.correctOptionId && (!m[2]?.trim() || optionFor(m[2]) === letter);
 }
 
+/** An AI draft that failed the checks, as a starting point for the teacher. Missing parts are left empty. */
+export function draftPayload(out: FeedbackOutput, q: QuestionSnapshot): FeedbackPayload {
+  const translated = new Map(out.translation.options.map((o) => [o.id.trim().toUpperCase(), o.text.trim()]));
+  return {
+    translation: { question: out.translation.question.trim(), options: q.options.map((o) => ({ sourceText: o.text, text: translated.get(o.id) ?? '' })) },
+    tips: out.tips.map((t) => ({ type: t.type, text: t.text.trim() })),
+    whyRight: out.whyRight.map((s) => s.trim()).filter(Boolean),
+    wrongOptions: q.options
+      .filter((o) => o.id !== q.correctOptionId)
+      .map((o) => {
+        const w = out.wrongOptions.find((x) => x.optionId.trim().toUpperCase() === o.id);
+        return { optionText: o.text, thinking: w?.yourThinking.trim() ?? '', idea: w?.theIdea.trim() ?? '', workedStep: w?.workedStep.trim() ?? '' };
+      }),
+    basics: { idea: out.basics.theIdea.trim(), workedStep: out.basics.workedStep.trim(), buildingBlock: out.basics.buildingBlock.trim() },
+    check: { question: out.checkQuestion.question.trim(), options: out.checkQuestion.options.map((o) => ({ id: o.id, text: o.text.trim() })), correctOptionId: out.checkQuestion.correctOptionId, explanation: out.checkQuestion.explanation.trim() },
+    revise: out.revise.trim(),
+  };
+}
+
 export interface Validation {
   payload: FeedbackPayload | null;
   /** Problems that fail the class-band rules or the structure; regenerated once, then sent to the teacher. */

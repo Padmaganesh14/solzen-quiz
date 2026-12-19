@@ -42,6 +42,8 @@ export interface PersonalFeedback {
   /** Interim feedback when there is no wrong idea to show (right answers, unlabelled options): the approved explanation. */
   interim?: string;
   revise?: string;
+  /** This student has reported the explanation shown. */
+  reported?: boolean;
   check?: {
     question: string;
     options: Array<{ id: string; text: string }>;

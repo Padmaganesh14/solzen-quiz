@@ -15,7 +15,7 @@ import { CONTENT_LANGUAGES, DEFAULT_CLASS_BAND, classBandOf, type ClassBand, typ
 import { sha256 } from '../../lib/crypto';
 import { AppError, isDuplicateKeyError } from '../../lib/errors';
 import { logger } from '../../lib/logger';
-import { AIUsageLog, FeedbackContent, QuizAssignment, QuizVersion } from '../../models';
+import { AIUsageLog, FeedbackContent, QuizAssignment, QuizVersion, SchoolFeedback } from '../../models';
 import { questionFingerprint } from '../ai/fingerprint';
 import { generator } from '../ai/generator';
 import { estimateCost, getSettings } from '../settings';
@@ -310,27 +310,48 @@ export async function ensureFeedbackForOpenAssignments(limit = 200) {
 
 /* ---------------------------------- Reading ---------------------------------- */
 
+/** Section 8: "3 reports on an explanation hide it until a teacher fixes it". Counted per school. */
+export const REPORTS_TO_HIDE = 3;
+export const isHidden = (own: { reporterIds?: unknown[] | null } | null | undefined) => (own?.reporterIds?.length ?? 0) >= REPORTS_TO_HIDE;
+
 export interface StoredFeedback {
   status: string;
   source: string;
   content: FeedbackPayload | null;
+  /** Reported by enough students of this school; not shown until a teacher corrects or keeps it. */
+  hidden: boolean;
+  reporterIds: Id[];
 }
 
-/** Stored feedback for each question (by qid) of a version, for one band and language. Read-only: never generates. */
-export async function loadFeedback(questions: VersionQuestion[], band: ClassBand, language: ContentLanguage) {
+/**
+ * Stored feedback for each question (by qid) of a version, for one school, band and language. The
+ * school's own version replaces the shared one. Read-only: never generates.
+ */
+export async function loadFeedback(institutionId: Id, questions: VersionQuestion[], band: ClassBand, language: ContentLanguage) {
   const keys = new Map(questions.map((q) => [q.qid, keyForQuestion(q, band, language)]));
-  const docs = await FeedbackContent.find({ cacheKey: { $in: [...keys.values()] } }).select('cacheKey status source content').lean();
+  const cacheKey = { $in: [...keys.values()] };
+  const [docs, own] = await Promise.all([FeedbackContent.find({ cacheKey }).select('cacheKey status source content').lean(), SchoolFeedback.find({ institutionId, cacheKey }).lean()]);
   const byKey = new Map(docs.map((d) => [d.cacheKey, d]));
+  const ownByKey = new Map(own.map((d) => [d.cacheKey, d]));
   const out = new Map<string, StoredFeedback>();
   for (const [qid, key] of keys) {
     const d = byKey.get(key);
-    if (d) out.set(qid, { status: d.status, source: d.source ?? 'ai', content: (d.content as FeedbackPayload | null) ?? null });
+    const o = ownByKey.get(key);
+    const school = (o?.content as FeedbackPayload | null | undefined) ?? null;
+    if (!d && !school) continue;
+    out.set(qid, {
+      status: d?.status ?? 'ready',
+      source: school ? 'teacher' : (d?.source ?? 'ai'),
+      content: school ?? (d?.content as FeedbackPayload | null | undefined) ?? null,
+      hidden: isHidden(o),
+      reporterIds: (o?.reporterIds ?? []) as Id[],
+    });
   }
   return out;
 }
 
-/** Content that may be shown to students: validated AI content, or content written by a teacher. */
-export const servable = (f: StoredFeedback | undefined): FeedbackPayload | null => (f && f.content && (f.status === 'ready' || f.source === 'teacher') ? f.content : null);
+/** Content that may be shown to students: validated AI content, or content written by a teacher, unless it is hidden. */
+export const servable = (f: StoredFeedback | undefined): FeedbackPayload | null => (f && !f.hidden && f.content && (f.status === 'ready' || f.source === 'teacher') ? f.content : null);
 
 /* ----------------------------------- Usage ----------------------------------- */
 

@@ -29,6 +29,8 @@ const T = {
   checkBtn: { en: 'Check', ta: 'சரிபார்' },
   feedbackPending: { en: 'Tamil isn’t ready for this feedback yet. Showing English.', ta: 'Tamil isn’t ready for this feedback yet. Showing English.' },
   next: { en: 'Next', ta: 'அடுத்து' },
+  report: { en: 'Report a mistake', ta: 'தவறு இருந்தால் தெரிவிக்க' },
+  reported: { en: 'Reported. Thank you.', ta: 'தெரிவிக்கப்பட்டது. நன்றி.' },
   youSaid: { en: 'You said', ta: 'நீங்கள் சொன்னது' },
 } satisfies Record<string, Record<L, string>>;
 
@@ -101,6 +103,8 @@ export interface PersonalFeedback {
   wrongIdea?: string;
   interim?: string;
   revise?: string;
+  /** This student has reported the explanation shown. */
+  reported?: boolean;
   check?: CheckQuestion;
 }
 
@@ -158,7 +162,24 @@ export function PersonalFeedbackPanel({ fb, attemptId, qid, marksAwarded, reques
       {/* Each language has its own check question, so a choice made in one must not carry over to the other. */}
       {fb.check && <CheckYourself key={fb.check.language} check={fb.check} attemptId={attemptId} qid={qid} />}
       {fb.revise && <Part label={T.next[lang]} lang={lang}>{fb.revise}</Part>}
+      {fb.source === 'ai' && <ReportMistake key={`report-${lang}`} reported={fb.reported} attemptId={attemptId} qid={qid} lang={lang} />}
     </div>
+  );
+}
+
+/** Tells the teacher that an explanation looks wrong. Each student counts once. */
+function ReportMistake({ reported, attemptId, qid, lang }: { reported?: boolean; attemptId: string; qid: string; lang: L }) {
+  const qc = useQueryClient();
+  const report = useMutation({
+    mutationFn: () => api.post(`/student/attempts/${attemptId}/report`, { questionId: qid, language: lang }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['student', 'result', attemptId] }),
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  if (reported || report.isSuccess) return <p role="status" className="text-[13px] text-ink-muted" {...langProps(lang)}>{T.reported[lang]}</p>;
+  return (
+    <button type="button" disabled={report.isPending} onClick={() => report.mutate()} className="min-h-[44px] text-[13px] font-medium text-ink-muted underline hover:text-ink">
+      <span {...langProps(lang)}>{T.report[lang]}</span>
+    </button>
   );
 }
 

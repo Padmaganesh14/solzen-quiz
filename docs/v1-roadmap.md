@@ -179,7 +179,7 @@ Built in slices; each is tested and documented before the next.
 | 2.2a | PDF uploads to 20 MB, up to 50 selected pages per quiz, SHA-256 extraction reuse | Done |
 | 2.2b | Photos, DOCX, pasted text, Tamil OCR | Done |
 | 2.3 | Question details: concept, Bloom level, class band, source page; question bank used first | Not started |
-| 2.4 | Teacher review of held feedback; teacher edits kept per school (decided 2026-12-19); reports (3 hide an explanation) | Not started |
+| 2.4 | Teacher review of held feedback; teacher edits kept per school (decided 2026-12-19); reports (3 hide an explanation) | Done (before 2.3) |
 | 2.5 | Redis locks and a separate BullMQ worker | Needs a Redis service |
 
 #### Slice 2.1: independent answer check (§3)
@@ -240,3 +240,18 @@ Built in slices; each is tested and documented before the next.
 **Deployment:** two new packages, installed by the normal build: `mammoth` (Word text) and `@tesseract.js-data/tam` (Tamil OCR data, bundled, nothing is downloaded at run time). No new services or variables. OCR copies its language files (about 4 MB) to the temporary folder once per start.
 
 **Known limitations:** text only: equations, diagrams and tables in Word files and photos are not understood. PDFs whose Tamil uses old non-Unicode fonts contain unreadable text and are not detected; upload photos of those pages instead. iPhone HEIC photos are accepted only when the browser converts them to JPG.
+
+#### Slice 2.4: teacher review, school versions, reports (§5, §8)
+
+- **Explanations page** (quiz editor → Review explanations, once the quiz is assigned): every explanation of the quiz per language and class band. Those that need the teacher come first: failed the class-band checks twice (with the reasons), the AI disagrees with the answer key, or hidden after reports.
+- **Edits belong to the school.** A teacher's version is stored separately, per school. The shared AI explanation is only read, so other schools are unaffected. Within the school it is used wherever the same question, band and language appear, including other teachers' quizzes. It can be removed to go back to the shared one.
+- **Held-back drafts** open in the editor as a starting point. All parts must be filled in; the word and sentence limits are not enforced on teachers.
+- **Report a mistake:** a student can report an explanation once. Three reports **in one school** hide it there (students get interim feedback) and the teacher is notified. It returns when a teacher corrects it or marks it correct, which also clears the reports.
+
+**Database** (additive): new collection `schoolfeedbacks`, unique `{institutionId, cacheKey}`. `feedbackcontents` is unchanged.
+
+**API:** `GET /api/teacher/quizzes/:id/explanations`; `PUT` and `DELETE .../explanations/:key`; `POST .../explanations/:key/keep`; `POST /api/student/attempts/:id/report` `{questionId, language}`. `feedback.personal` may include `reported`. Teacher actions are written to the audit log.
+
+**Deployment:** no new packages, services or variables. Deploy the server before the client, or the new buttons fail until it is up.
+
+**Known limitations:** reports are counted per school, so one school's reports never hide an explanation elsewhere; a fault in a shared explanation has to be reported in each school (a super-admin view belongs to Phase 6). An explanation still being prepared cannot be written by hand. If a teacher changes a check question a student has already answered, that student sees the new question with their old choice. Bumping the feedback prompt version creates new explanations, and school versions of the old ones are then no longer used.

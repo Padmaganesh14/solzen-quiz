@@ -1,7 +1,9 @@
 import crypto from 'node:crypto';
+import { Types } from 'mongoose';
 import { beforeEach, describe, expect, it } from 'vitest';
-import { AIUsageLog, Class, Enrollment, FeedbackContent, QuizAssignment, QuizVersion, StudentAnswer, User } from '../src/models';
-import { buildFeedbackForVersion, drainFeedbackJobs, ensureFeedbackForOpenAssignments, retryFeedback, setProviderBackoff } from '../src/services/feedback/service';
+import { AIUsageLog, Class, Enrollment, FeedbackContent, Notification, QuizAssignment, QuizVersion, StudentAnswer, User } from '../src/models';
+import { reportFeedback } from '../src/services/feedback/review';
+import { buildFeedbackForVersion, drainFeedbackJobs, ensureFeedbackForOpenAssignments, loadFeedback, retryFeedback, servable, setProviderBackoff, type VersionQuestion } from '../src/services/feedback/service';
 import { loginAs, seedWorld, type TestClient } from './helpers';
 import { publishedAssignment, useMock } from './quiz-helpers';
 
@@ -398,5 +400,84 @@ describe('when the AI fails or its output fails the checks', () => {
     const attemptId = await answerAndSubmit(student, assignmentId, version, [{ right: false, confidence: 'not_sure' }, null, null, null]);
     const result = (await student.get(`/api/student/attempts/${attemptId}/result`).expect(200)).body.data;
     expect(result.questions[0].feedback.personal).toMatchObject({ source: 'ai', revise: 'Teacher note: revise place value.' });
+  });
+});
+
+describe('teacher review, school versions and reports', () => {
+  const url = (quizId: string, key = '') => `/api/teacher/quizzes/${quizId}/explanations${key && `/${key}`}`;
+
+  it('keeps a teacher’s edit inside their school and never changes the shared explanation', async () => {
+    const { w, teacher, student, version, quizId, assignmentId } = await setup();
+    const items = (await teacher.get(url(quizId)).expect(200)).body.data.items;
+    expect(items).toHaveLength(version.questions.length * 2);
+    const item = items.find((i: { number: number; language: string }) => i.number === 1 && i.language === 'en');
+    expect(item.state).toBe('ready');
+    const shared = await FeedbackContent.findOne({ cacheKey: item.key }).lean();
+    const sharedRevise = (shared!.content as { revise: string }).revise;
+
+    const edit = { ...item.content, revise: 'Our school: revise place value.' };
+    await teacher.put(url(quizId, item.key), { ...edit, revise: ' ' }).expect(400);
+    await teacher.put(url(quizId, item.key), { ...edit, wrongOptions: edit.wrongOptions.slice(1) }).expect(400);
+    expect((await teacher.put(url(quizId, item.key), edit).expect(200)).body.data.item.state).toBe('edited');
+
+    const attemptId = await answerAndSubmit(student, assignmentId, version, [{ right: false, confidence: 'not_sure' }, null, null, null]);
+    const revise = async () => (await student.get(`/api/student/attempts/${attemptId}/result`).expect(200)).body.data.questions[0].feedback.personal.revise;
+    expect(await revise()).toBe('Our school: revise place value.');
+
+    // The shared row is exactly what it was, and another school still reads it.
+    expect(await FeedbackContent.findOne({ cacheKey: item.key }).lean()).toEqual(shared);
+    const q = version.questions[0] as unknown as VersionQuestion;
+    expect(servable((await loadFeedback(w.b.inst._id, [q], '9-10', 'en')).get(q.qid))!.revise).toBe(sharedRevise);
+
+    // Other teachers can't reach it through this quiz.
+    await (await loginAs('beta.teacher', 'teacher')).put(url(quizId, item.key), edit).expect(404);
+    await (await loginAs('alpha.teacher2', 'teacher')).get(url(quizId)).expect(404);
+
+    await teacher.del(url(quizId, item.key)).expect(200);
+    expect(await revise()).toBe(sharedRevise);
+  });
+
+  it('lets a teacher complete an explanation that failed the checks', async () => {
+    let target = '';
+    const { teacher, student, version, quizId, assignmentId } = await setup({}, (m) => {
+      m.feedbackInvalidWhen = (p) => (target ||= p.question) === p.question && p.language === 'en';
+    });
+    const item = (await teacher.get(url(quizId)).expect(200)).body.data.items[0]; // waiting items come first
+    expect(item).toMatchObject({ state: 'needs_review', question: target, language: 'en' });
+    expect(item.issues.length).toBeGreaterThan(0);
+    await teacher.put(url(quizId, item.key), { ...item.content, basics: { idea: 'Teacher idea.', workedStep: 'Teacher step.', buildingBlock: 'Place value' } }).expect(200);
+
+    const attemptId = await answerAndSubmit(student, assignmentId, version, version.questions.map(() => ({ right: false, confidence: 'guessed' })));
+    const result = (await student.get(`/api/student/attempts/${attemptId}/result`).expect(200)).body.data;
+    expect(result.questions[item.number - 1].feedback.personal).toMatchObject({ source: 'ai', explanation: { idea: 'Teacher idea.' } });
+    expect((await FeedbackContent.findOne({ cacheKey: item.key }).lean())!.status).toBe('needs_review');
+  });
+
+  it('hides an explanation after 3 reports in a school until a teacher keeps or corrects it', async () => {
+    const { w, teacher, student, version, quizId, assignmentId } = await setup();
+    const q = version.questions[0] as unknown as VersionQuestion;
+    const attemptId = await answerAndSubmit(student, assignmentId, version, [{ right: false, confidence: 'sure' }, null, null, null]);
+    const personal = async () => (await student.get(`/api/student/attempts/${attemptId}/result`).expect(200)).body.data.questions[0].feedback.personal;
+    const report = () => student.post(`/api/student/attempts/${attemptId}/report`, { questionId: q.qid, language: 'en' });
+
+    await reportFeedback(w.a.inst._id, new Types.ObjectId(), q, '9-10', 'en');
+    await reportFeedback(w.a.inst._id, new Types.ObjectId(), q, '9-10', 'en');
+    await reportFeedback(w.b.inst._id, new Types.ObjectId(), q, '9-10', 'en'); // another school's report doesn't count here
+    expect((await personal()).source).toBe('ai');
+    await report().expect(200);
+    expect((await personal()).source).toBe('interim');
+    await report().expect(409);
+    expect(await Notification.countDocuments({ userId: w.a.teacher._id, type: 'feedback_reported' })).toBe(1);
+    expect(servable((await loadFeedback(w.b.inst._id, [q], '9-10', 'en')).get(q.qid))).toBeTruthy();
+
+    const item = (await teacher.get(url(quizId)).expect(200)).body.data.items[0];
+    expect(item).toMatchObject({ state: 'hidden', reports: 3, number: 1 });
+    expect((await teacher.post(`${url(quizId, item.key)}/keep`, {}).expect(200)).body.data.item).toMatchObject({ state: 'ready', reports: 0 });
+    expect((await personal()).source).toBe('ai');
+
+    // One student counts once, and sees that they have reported it.
+    await report().expect(200);
+    await report().expect(200);
+    expect(await personal()).toMatchObject({ source: 'ai', reported: true });
   });
 });

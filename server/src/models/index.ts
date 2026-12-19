@@ -13,3 +13,4 @@ export * from './Learning';
 export * from './Feedback';
 export * from './AnswerCheck';
 export * from './Extraction';
+export * from './SchoolFeedback';

@@ -92,3 +92,43 @@ export const BANNED_WORDS = ['easy', 'easily', 'obviously', 'obvious', 'simply',
 /** Translated question text for "Read in Tamil". Never contains the answer key. */
 export const translationQuerySchema = z.object({ lang: contentLanguageSchema.default('ta') });
 export const resultQuerySchema = z.object({ lang: contentLanguageSchema.default('en') });
+
+export const reportFeedbackSchema = z.object({ questionId: z.string().min(1).max(60), language: contentLanguageSchema.default('en') });
+
+const part = z.string().trim().min(1, 'Fill in every part').max(2000);
+const checkOptionId = z.enum(['A', 'B', 'C', 'D']);
+/** A teacher's version of an explanation. Used only in their school. */
+export const feedbackEditSchema = z.object({
+  tips: z.array(z.object({ type: z.enum(TIP_TYPES), text: part })).length(3),
+  whyRight: z.array(part).min(1).max(3),
+  wrongOptions: z.array(z.object({ optionText: z.string().min(1).max(1000), thinking: part, idea: part, workedStep: part })).min(1).max(5),
+  basics: z.object({ idea: part, workedStep: part, buildingBlock: part }),
+  check: z
+    .object({ question: part, options: z.array(z.object({ id: checkOptionId, text: part })).length(4), correctOptionId: checkOptionId, explanation: part })
+    .refine((c) => new Set(c.options.map((o) => o.id)).size === 4, 'The check question needs options A to D'),
+  revise: part,
+});
+export type FeedbackEditInput = z.infer<typeof feedbackEditSchema>;
+
+/**
+ * ready / edited are shown to students; preparing is still being written. The teacher is needed for
+ * needs_review (failed the class-band checks twice), disputed (the AI solved the question
+ * differently from the key) and hidden (reported by 3 students).
+ */
+export type FeedbackReviewState = 'ready' | 'edited' | 'preparing' | 'needs_review' | 'disputed' | 'hidden';
+export interface FeedbackReviewItem {
+  key: string;
+  number: number;
+  question: string;
+  options: Array<{ id: string; text: string }>;
+  correctOptionId: string;
+  band: ClassBand;
+  language: ContentLanguage;
+  state: FeedbackReviewState;
+  issues: string[];
+  reports: number;
+  /** The school has its own version. */
+  edited: boolean;
+  /** What students see, or the held-back draft to correct. Null while nothing has been written. */
+  content: FeedbackEditInput | null;
+}

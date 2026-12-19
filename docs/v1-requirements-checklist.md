@@ -3,7 +3,7 @@
 Every requirement in *Solzen Quiz Portal Developer Requirements v1.0* with its current status.
 **Done** = implemented and covered by an automated test (named). **Partial** = some of it exists; the gap is stated. **Not started**. Updated at the end of each phase; see [v1-roadmap.md](v1-roadmap.md).
 
-Last updated: Phase 2, slice 2.2b (2026-12-19).
+Last updated: Phase 2, slice 2.4 (2026-12-19).
 
 ## §1 Product and roles
 
@@ -76,10 +76,10 @@ Last updated: Phase 2, slice 2.2b (2026-12-19).
 | Tip types; not the same type twice in a row | **Done** | `feedback.test.ts` "never gives the same tip type twice in a row", "still rotates tips when only the Tamil content is ready" |
 | Explanations by class band (aim, length, sentence, start, order, example, tips) | **Done** (length, sentence, banned words checked in code; the rest by prompt) | `feedback-rules.test.ts` validation tests; band chosen per class (`feedback.test.ts` 6-8 vs 9-10) |
 | Strong student less hand-holding, struggling more | Not started | Needs mastery-based variants |
-| Failed checks regenerated once, then sent to the teacher | Partial | Regenerate once then held (`needs_review`): Done (`feedback.test.ts` "regenerates once…"). Teacher review screen: Phase 2 |
+| Failed checks regenerated once, then sent to the teacher | **Done** | `feedback.test.ts` "regenerates once…", "lets a teacher complete an explanation that failed the checks"; `explanations.test.tsx` |
 | Tamil explanations written in Tamil, same rules, not word-for-word | Partial | Separate Tamil generation with the same checks plus a Tamil-script check: Done. Human quality review: pending |
 | Re-check 7-10 days later (3-5 questions) | Not started | Phase 8 |
-| Report a wrong explanation | Not started | Phase 2 |
+| Report a wrong explanation | **Done** | `explanations.test.tsx` "reports an explanation once"; `feedback.test.ts` "hides an explanation after 3 reports…" |
 
 ## §6 The 26 parameters
 
@@ -110,8 +110,8 @@ Last updated: Phase 2, slice 2.2b (2026-12-19).
 | Reworded reuse at embedding similarity ≥ 0.95 | Not started | Needs pgvector or an embedding store. Later |
 | One call returns tip, why-right, every wrong option, follow-up question, AI solution | **Done** | `services/feedback/prompt.ts`; Tamil is a second call (key includes language) |
 | No duplicate calls (lock per key) | Partial | MongoDB lock: one call per key under concurrent builds (`feedback.test.ts` "makes one AI call per key…", "stops calling the AI once another builder has taken over the row"). Redis 60 s lock: Phase 2 |
-| Teacher edits win, never overwritten | **Done** | `feedback.test.ts` "never overwrites feedback written by a teacher" (teacher edit UI: Phase 2) |
-| 3 reports hide an explanation | Not started | Phase 2 |
+| Teacher edits win, never overwritten | **Done** | `feedback.test.ts` "never overwrites feedback written by a teacher", "keeps a teacher’s edit inside their school…" |
+| 3 reports hide an explanation | **Done** (counted per school) | `feedback.test.ts` "hides an explanation after 3 reports…" |
 | AI down: retry 3 times, interim feedback, keep retrying | **Done** | `feedback.test.ts` "serves interim feedback, retries 3 times, and keeps retrying later"; client test "shows the wrong idea behind the chosen option…" |
 | Extraction / question bank / readiness / concept map caches | Partial | Question-set cache exists; others Phases 2-3 |
 | Super admin: AI calls, cache hit rate, cost per school per month; ≥ 95 % from cache | Partial | Admin AI page shows calls, hit rate and cost by institution; feedback generation is logged there (`feature: feedback_generation`). Monthly per-school view: Phase 6 |

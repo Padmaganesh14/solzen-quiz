@@ -1,6 +1,6 @@
 import { Router, type Request } from 'express';
 import { Types } from 'mongoose';
-import { answerSchema, checkAnswerSchema, resultQuerySchema, translationQuerySchema, EXAM_SESSION_HEADER, navigateSchema, reviewMarkSchema, startAttemptSchema, violationSchema, dailyProblemAnswerSchema, flashcardGradeSchema, flashcardQuerySchema, practiceAnswerSchema, reviewAnswerSchema, startPracticeSchema, startRevisionSchema, xpHistoryQuerySchema } from '@portal/shared';
+import { answerSchema, checkAnswerSchema, reportFeedbackSchema, resultQuerySchema, translationQuerySchema, EXAM_SESSION_HEADER, navigateSchema, reviewMarkSchema, startAttemptSchema, violationSchema, dailyProblemAnswerSchema, flashcardGradeSchema, flashcardQuerySchema, practiceAnswerSchema, reviewAnswerSchema, startPracticeSchema, startRevisionSchema, xpHistoryQuerySchema } from '@portal/shared';
 import { badRequest, conflict, isDuplicateKeyError, notFound } from '../../lib/errors';
 import { ah, ok } from '../../lib/http';
 import { guard, tenantOf, type AuthContext } from '../../middleware/auth';
@@ -8,7 +8,7 @@ import { idParam, limiter, queryOf, validate } from '../../middleware/common';
 import { Class, DailyProblem, DailyProblemResponse, Enrollment, QuizAssignment, QuizAttempt, QuizVersion, Subject, User } from '../../models';
 import { publicUser } from '../../services/accounts';
 import { audit } from '../../services/audit';
-import { answerCheck, attemptView, checkSession, translationsView, examPolicyOf, expireIfNeeded, finalizeAttempt, GRACE_MS, markForReview, myAttempt, navigate, recordViolation, resultView, resumeExam, saveAnswer, startExam, versionOf } from '../../services/exam';
+import { answerCheck, attemptView, checkSession, translationsView, examPolicyOf, expireIfNeeded, finalizeAttempt, GRACE_MS, markForReview, myAttempt, navigate, recordViolation, reportExplanation, resultView, resumeExam, saveAnswer, startExam, versionOf } from '../../services/exam';
 import { studentProgress } from '../../services/progress';
 import { answerPractice, answerReview, dueReviews, flashcards, getSession, gradeFlashcard, masteryFor, recentSessions, recommendationFor, startAdaptive, startRevision, studyPlanFor, weakTopicsOf } from '../../services/learning';
 import { badgesFor, dailyProblemXp, institutionGamification, onAttemptGraded, onDailyProblemAnswered, studentDailyProblem, studentView, todaysClassFor, summaryFor, todayFor, xpHistory } from '../../services/gamification';
@@ -272,6 +272,16 @@ studentRouter.post(
   ah(async (req, res) => {
     const attempt = await myAttempt(tenantOf(req), idParam(req));
     ok(res, await answerCheck(attempt, await versionOf(attempt), req.body));
+  }),
+);
+
+/** "Report a mistake" on an explanation. */
+studentRouter.post(
+  '/attempts/:id/report',
+  validate(reportFeedbackSchema),
+  ah(async (req, res) => {
+    const attempt = await myAttempt(tenantOf(req), idParam(req));
+    ok(res, await reportExplanation(attempt, await versionOf(attempt), req.body));
   }),
 );
 
