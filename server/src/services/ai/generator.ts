@@ -18,6 +18,8 @@ export interface GenerateParams {
   /** Questions per difficulty, when `difficulty` is Mixed. */
   mix?: DifficultyMix;
   optionCount: number;
+  /** Statements to judge, with the two options True and False. */
+  trueFalse?: boolean;
   topics: TopicPlan[];
   /** Total questions; used when there is no topic plan (PDF source). */
   count: number;
@@ -118,10 +120,17 @@ export function buildPrompt(p: GenerateParams) {
     ? p.topics.map((t) => `- ${t.name}: ${t.count} question${t.count === 1 ? '' : 's'}`).join('\n')
     : `- ${p.count} questions covering the most important ideas in the source material`;
   const system = [
-    'You write multiple-choice assessment questions for school and tuition-centre students.',
+    `You write ${p.trueFalse ? 'true/false' : 'multiple-choice'} assessment questions for school and tuition-centre students.`,
     'Rules:',
-    `- Each question has exactly ${p.optionCount} options with ids ${ids}, and exactly one correct option.`,
-    '- Distractors must be plausible but unambiguously wrong; never use "all of the above" or "none of the above".',
+    ...(p.trueFalse
+      ? [
+          `- Each question is one clear statement that is definitely true or definitely false. Its options are A (the word for "True") and B (the word for "False"), in ${p.language}.`,
+          '- Make about half of the statements false. A false statement contains a mistake students really make. Never use a trick of wording or a double negative.',
+        ]
+      : [
+          `- Each question has exactly ${p.optionCount} options with ids ${ids}, and exactly one correct option.`,
+          '- Distractors must be plausible but unambiguously wrong; never use "all of the above" or "none of the above".',
+        ]),
     '- Do not repeat or trivially rephrase a question.',
     '- The explanation (2-4 sentences) teaches the concept: why the correct option is right and the key misconception behind the distractors.',
     p.mix ? `- Difficulty: write ${DIFFICULTIES.map((d) => `${p.mix![d]} ${d}`).join(', ')}, spread over the topics. Set "difficulty" on each question to match.` : `- Difficulty: ${p.difficulty}. Set "difficulty" to it on every question.`,
@@ -446,6 +455,18 @@ export class MockGenerator implements QuizGenerator {
         const ids = OPTION_IDS.slice(0, p.optionCount);
         const correct = ids[k % ids.length];
         const difficulty = levels[questions.length] ?? p.difficulty;
+        if (p.trueFalse) {
+          const holds = k % 2 === 0;
+          questions.push({
+            question: `[Demo] ${difficulty} statement ${k} on ${t.name} ${holds ? 'holds' : 'fails'}.`,
+            options: [{ id: 'A', text: 'True', misconceptionTag: holds ? '' : `believes a false rule of ${t.name}`.toLowerCase() }, { id: 'B', text: 'False', misconceptionTag: holds ? `doubts a rule of ${t.name}`.toLowerCase() : '' }],
+            correctOptionId: holds ? 'A' : 'B',
+            explanation: `This is a demo explanation. The statement about ${t.name} ${holds ? 'follows the rule' : 'breaks the rule'}.`,
+            topic: t.name,
+            difficulty,
+          });
+          continue;
+        }
         questions.push({
           question: `[Demo] ${difficulty} question ${k} on ${t.name}: which statement is accurate?`,
           options: ids.map((id, j) => ({
@@ -498,7 +519,7 @@ export class MockGenerator implements QuizGenerator {
       throw new AppError(502, 'AI_RETRYABLE', 'Simulated provider failure');
     }
     const answers = p.questions.map((q, i) => {
-      const own = q.options.find((o) => o.text.startsWith('Accurate statement'))?.id ?? NO_OPTION;
+      const own = q.options.find((o) => o.text.startsWith('Accurate statement') || o.text === (/ holds\.$/.test(q.question) ? 'True' : 'False'))?.id ?? NO_OPTION;
       return { number: i + 1, working: '[Demo] working', optionId: this.solveAs?.(q.question) ?? (own as SolveResult['answers'][number]['optionId']) };
     });
     return { answers, model: this.model, inputTokens: 0, outputTokens: 0 };

@@ -122,6 +122,7 @@ export function QuizBuilderPage() {
   const [pages, setPages] = useState<number[]>([]);
   const [questionCount, setQuestionCount] = useState(10);
   const [optionCount, setOptionCount] = useState(4);
+  const [questionType, setQuestionType] = useState<GenerationRequest['questionType']>('mcq_single');
   const [classBand, setClassBand] = useState<ClassBand | ''>('');
   const [instructions, setInstructions] = useState('');
   const [jobId, setJobId] = useState<string | null>(null);
@@ -248,7 +249,7 @@ export function QuizBuilderPage() {
           document.getElementById(src.focusId)?.focus();
           return blocked();
         }
-        const body: GenerationRequest = { subject: s.subjectName, source: src.source, questionCount, difficulty: s.difficulty, questionType: 'mcq_single', optionCount, language: s.language || 'English', marksPerQuestion: s.marksPerQuestion, instructions: instructions.trim() || undefined, classBand: classBand || undefined };
+        const body: GenerationRequest = { subject: s.subjectName, source: src.source, questionCount, difficulty: s.difficulty, questionType, optionCount, language: s.language || 'English', marksPerQuestion: s.marksPerQuestion, instructions: instructions.trim() || undefined, classBand: classBand || undefined };
         // A fresh key per click; re-sending the same click (double submit) is deduplicated server-side.
         idempotency.current = crypto.randomUUID();
         setJobId(null);
@@ -267,7 +268,7 @@ export function QuizBuilderPage() {
 
   return (
     <>
-      <PageHeader title="Create a quiz" description="Generate multiple-choice questions from your material or topics, review them, then publish when you’re satisfied." actions={<Link to="/teacher/quizzes"><Button variant="secondary">Cancel</Button></Link>} />
+      <PageHeader title="Create a quiz" description="Generate questions from your material or topics, review them, then publish when you’re satisfied." actions={<Link to="/teacher/quizzes"><Button variant="secondary">Cancel</Button></Link>} />
 
       {lookups.data && !lookups.data.aiConfigured && (
         <div className="mb-5"><Notice tone="warning" title="AI generation isn’t configured">Previously generated (cached) quizzes still work. To generate new questions, the administrator must set an API key for the configured AI provider (Gemini or OpenAI). You can also write questions manually.</Notice></div>
@@ -354,8 +355,12 @@ export function QuizBuilderPage() {
           <Card title="3. Generate">
             <div className="grid grid-cols-2 gap-3">
               <Input label="Questions" type="number" min={1} max={50} value={questionCount} onChange={(e) => setQuestionCount(Math.max(1, Math.min(50, Number(e.target.value) || 1)))} />
-              <Select label="Options each" value={optionCount} onChange={(e) => setOptionCount(Number(e.target.value))}>
-                {[3, 4, 5, 6].map((n) => <option key={n} value={n}>{n}</option>)}
+              <Select label="Question type" value={questionType} onChange={(e) => setQuestionType(e.target.value as GenerationRequest['questionType'])}>
+                <option value="mcq_single">Multiple choice</option>
+                <option value="true_false">True or false</option>
+              </Select>
+              <Select label="Options each" disabled={questionType === 'true_false'} value={questionType === 'true_false' ? 2 : optionCount} onChange={(e) => setOptionCount(Number(e.target.value))}>
+                {(questionType === 'true_false' ? [2] : [3, 4, 5, 6]).map((n) => <option key={n} value={n}>{n}</option>)}
               </Select>
               <Select label="Written for class" value={classBand} onChange={(e) => setClassBand(e.target.value as ClassBand | '')}>
                 <option value="">Any class</option>

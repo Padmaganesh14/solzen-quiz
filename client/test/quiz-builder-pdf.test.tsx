@@ -82,12 +82,14 @@ describe('Quiz builder: PDF generation', () => {
     await fillSettings(user);
     await user.click(await screen.findByRole('button', { name: '2' })); // choose page 2 only
     await user.selectOptions(screen.getByLabelText('Written for class'), '9-10');
+    await user.selectOptions(screen.getByLabelText('Question type'), 'true_false');
+    expect((screen.getByLabelText('Options each') as HTMLSelectElement).value).toBe('2');
     await user.click(screen.getByRole('button', { name: /Generate questions/ }));
     expect(await screen.findByText('1 questions ready for review')).toBeTruthy();
     expect(screen.getByText('1 approved, from the question bank')).toBeTruthy();
     expect(screen.queryByText('Newly generated')).toBeNull();
     const gen = calls.find((c) => c.path === '/api/ai/quizzes/generate')!;
-    expect(gen.body).toMatchObject({ subject: 'Biology', source: { method: 'pdf', materialId: 'm1', pages: [2] }, classBand: '9-10', difficulty: 'Mixed', questionCount: 10 });
+    expect(gen.body).toMatchObject({ subject: 'Biology', source: { method: 'pdf', materialId: 'm1', pages: [2] }, classBand: '9-10', difficulty: 'Mixed', questionCount: 10, questionType: 'true_false' });
     // The API key never reaches the browser: no request or response carries it.
     expect(JSON.stringify(calls)).not.toMatch(/api[_-]?key/i);
   });

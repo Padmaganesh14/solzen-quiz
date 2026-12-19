@@ -181,7 +181,8 @@ Built in slices; each is tested and documented before the next.
 | 2.3a | Question details: concept, Bloom level, class band, source page | Done |
 | 2.3b | Approved questions from the question bank used first, AI only for the shortfall | Done |
 | 2.3c | Defaults (30/50/20 difficulty mix, shuffled order); settings lock when the first student starts | Done |
-| 2.3d | True/false and numeric questions | Not started |
+| 2.3d | True/false questions | Done |
+| 2.3e | Numeric answers | Needs decisions (see slice 2.3d) |
 | 2.4 | Teacher review of held feedback; teacher edits kept per school (decided 2026-12-19); reports (3 hide an explanation) | Done (before 2.3) |
 | 2.5 | Redis locks and a separate BullMQ worker | Needs a Redis service |
 
@@ -288,6 +289,17 @@ Built in slices; each is tested and documented before the next.
 **Deployment:** no new packages, services or variables. Deploy the server before the client: an older server refuses `Mixed`. Once Mixed quizzes exist, do not roll the server back to an earlier version, because it cannot save changes to them. Existing quizzes keep their difficulty and order.
 
 **Known limitations:** the AI labels each question's difficulty itself, so the real mix can differ from the request; teachers see and can change it. The 30/50/20 split is fixed in the code until the super-admin settings of Phase 6.
+
+#### Slice 2.3d: true/false questions (§3)
+
+- Under "Question type" the teacher chooses multiple choice or true/false for the whole request. A true/false question is a statement with the options True and False in the quiz language. The answer check, the question bank, mixed difficulty, feedback and regenerating one question all work as for other questions.
+- **Not included: numeric answers.** Every answer in the portal is one of the lettered options, and the requirements do not say how close a number must be, how units are handled, or how to explain a wrong number that no option stands for. These need a decision first.
+
+**Database:** no change. **API** (backward compatible): `questionType: "true_false"` in `POST /api/ai/quizzes/generate`; `optionCount` is then ignored.
+
+**Deployment:** no new packages, services or variables. Deploy the server before the client.
+
+**Known limitations:** one request makes one type; to mix types, add true/false questions by hand. Guessing is right half the time.
 
 #### Slice 2.4: teacher review, school versions, reports (§5, §8)
 

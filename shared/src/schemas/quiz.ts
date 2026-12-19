@@ -182,7 +182,8 @@ export const generationRequestSchema = z.object({
   source: generationSourceSchema,
   questionCount: z.number().int().min(1).max(50),
   difficulty: quizDifficultySchema,
-  questionType: z.literal('mcq_single').default('mcq_single'),
+  /** True/false questions always have two options; `optionCount` is then ignored. */
+  questionType: z.enum(['mcq_single', 'true_false']).default('mcq_single'),
   optionCount: z.number().int().min(3).max(6).default(4),
   language: z.string().trim().min(2).max(40).default('English'),
   marksPerQuestion: z.number().min(0.25).max(100).default(1),

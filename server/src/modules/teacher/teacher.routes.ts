@@ -564,6 +564,7 @@ teacherRouter.post(
         avoid: quiz.questions.map((q) => q.question),
         request: request?.source.method === 'pdf' ? request : undefined,
         classBand: (target.classBand as ClassBand | null | undefined) ?? request?.classBand,
+        trueFalse: request?.questionType === 'true_false' && target.options.length === 2,
       },
       req.requestId ?? crypto.randomUUID(),
     );
