@@ -92,11 +92,20 @@ export interface AnswerCheckView {
 /** The answer the teacher saw when confirming; refused if the saved question has another one. */
 export const confirmAnswerSchema = z.object({ correctOptionId: z.enum(OPTION_IDS) });
 
+/** Uploads (requirements v1.0, Section 3): files up to 20 MB; longer textbooks are accepted, with up to 50 pages used per quiz. */
+export const MAX_PDF_MB = 20;
+export const MAX_QUIZ_PAGES = 50;
+
+/** Pages to read from an uploaded file before generating a quiz from them. */
+export const readPagesSchema = z.object({
+  pages: z.array(z.number().int().min(1).max(5000)).min(1).max(MAX_QUIZ_PAGES, `Choose up to ${MAX_QUIZ_PAGES} pages`),
+});
+
 export const generationSourceSchema = z.discriminatedUnion('method', [
   z.object({
     method: z.literal('pdf'),
     materialId: objectIdSchema,
-    pages: z.array(z.number().int().min(1).max(2000)).max(200).optional(),
+    pages: z.array(z.number().int().min(1).max(5000)).max(MAX_QUIZ_PAGES, `Choose up to ${MAX_QUIZ_PAGES} pages`).optional(),
   }),
   z.object({
     method: z.literal('topic'),

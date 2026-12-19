@@ -1,7 +1,7 @@
 import { Schema, model, type InferSchemaType, type Types } from 'mongoose';
 import { CLASS_BANDS, CONFIDENCE_LEVELS, CONTENT_LANGUAGES, DIFFICULTIES, FEEDBACK_CASES, NAVIGATION_POLICIES, OPTION_IDS, RECOVERY_POLICIES, SUBMISSION_REASONS, TIP_TYPES, VIOLATION_POLICIES, VIOLATION_TYPES } from '@portal/shared';
 
-// `misconceptionTag` labels what a wrong option represents. Teacher-facing only; never sent to students.
+// `misconceptionTag` labels what a wrong option represents. Students see only the one behind their own wrong answer, as interim feedback after submitting.
 const optionSchema = new Schema({ id: { type: String, enum: OPTION_IDS, required: true }, text: { type: String, required: true }, misconceptionTag: { type: String, maxlength: 80 } }, { _id: false });
 
 /** A question as it appears inside a quiz. `qid` is stable across edits so answers can reference it. */

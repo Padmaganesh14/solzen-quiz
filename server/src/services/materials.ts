@@ -1,7 +1,10 @@
+import crypto from 'node:crypto';
+import { MAX_QUIZ_PAGES } from '@portal/shared';
 import { env } from '../config/env';
+import { isDuplicateKeyError } from '../lib/errors';
 import { logger } from '../lib/logger';
-import { LearningMaterial } from '../models';
-import { extractPdfText, lacksText, MIN_PAGE_CHARS, ocrPdfPages } from './pdf';
+import { ExtractedPage, LearningMaterial } from '../models';
+import { allPages, extractPdfText, lacksText, MIN_PAGE_CHARS, ocrPdfPages } from './pdf';
 import { storage } from './storage';
 
 /**
@@ -28,16 +31,23 @@ const NO_OCR_TEXT =
 const updateIfProcessing = (id: string, set: Record<string, unknown>) =>
   LearningMaterial.updateOne({ _id: id, status: 'processing' }, { $set: set });
 
+/** More extracted pages than this are not kept on one material, to stay well under MongoDB's 16 MB document limit. */
+const MAX_STORED_PAGES = 350;
+
 /**
  * Moves a material into `processing` and runs the text-layer pass. Resolves once the material is
  * `ready`, `failed`, `needs_ocr`, or still `processing` with OCR queued in the background.
+ *
+ * Files within the per-quiz page limit are read whole. Longer textbooks become `ready` without any
+ * text; their pages are read when the teacher selects them (`readSelectedPages`). Text already
+ * extracted from the same file (by SHA-256) is reused, whoever uploaded it.
  */
-export async function startMaterialProcessing(id: string, buf?: Buffer) {
+export async function startMaterialProcessing(id: string, buf?: Buffer, selected?: number[]) {
   const claimed = await LearningMaterial.findOneAndUpdate(
-    { _id: id, status: { $in: ['uploaded', 'processing', 'needs_ocr', 'failed'] } },
-    { $set: { status: 'processing', stage: 'extracting', progress: { done: 0, total: 0 } }, $unset: { error: 1 } },
+    { _id: id, status: { $in: ['uploaded', 'processing', 'needs_ocr', 'failed', ...(selected ? ['ready'] : [])] } },
+    { $set: { status: 'processing', stage: 'extracting', progress: { done: 0, total: 0 }, ...(selected ? { requestedPages: selected } : {}) }, $unset: { error: 1 } },
     { new: true },
-  );
+  ).select('+pages');
   if (!claimed) return;
   try {
     buf ??= await storage().read(claimed.storageKey);
@@ -47,31 +57,83 @@ export async function startMaterialProcessing(id: string, buf?: Buffer) {
     return;
   }
 
-  let pages: Page[];
+  const fileHash = sha256File(buf);
+  const requested = claimed.requestedPages ?? [];
+  const wantedOf = (count: number) => (requested.length ? requested.filter((n) => n <= count) : count <= MAX_QUIZ_PAGES ? allPages(count) : []);
+  const cached = new Map((await ExtractedPage.find({ fileHash, page: requested.length ? { $in: requested } : { $lte: MAX_QUIZ_PAGES } }).lean()).map((p) => [p.page, p]));
   let pageCount: number;
+  let fresh: Page[];
   try {
-    const extracted = await extractPdfText(buf);
-    pages = extracted.pages;
+    const extracted = await extractPdfText(buf, (count) => wantedOf(count).filter((n) => !cached.has(n)));
     pageCount = extracted.pageCount;
+    fresh = extracted.pages;
   } catch (err) {
     logger.warn({ err, materialId: id }, 'pdf text extraction failed');
     await updateIfProcessing(id, { status: 'failed', stage: null, error: readError(err) });
     return;
   }
-  const textChars = pages.reduce((s, p) => s + p.text.length, 0);
-  const base = { pages, pageCount, textChars };
+  await storePages(fileHash, fresh.map((p) => ({ ...p, method: 'text' as const })));
+  const freshText = new Map(fresh.map((p) => [p.n, p.text]));
+  const wanted = wantedOf(pageCount);
+  const read: Page[] = wanted.map((n) => ({ n, text: cached.get(n)?.text ?? freshText.get(n) ?? '' }));
+  const pages = mergePages(claimed.pages.map((p) => ({ n: p.n ?? 0, text: p.text ?? '' })), read);
+  const base = { fileHash, pages, pageCount, textChars: charsIn(pages) };
 
-  if (!lacksText(pages)) {
-    await updateIfProcessing(id, { ...base, status: 'ready', stage: null, extractionMethod: 'text', progress: { done: pages.length, total: pages.length }, processedAt: new Date() });
+  // Pages already read with OCR are not read again, even when they turned out to be blank.
+  const targets = read.filter((p) => p.text.length < MIN_PAGE_CHARS && cached.get(p.n)?.method !== 'ocr');
+  if (!wanted.length || !lacksText(read) || !targets.length) {
+    const usedOcr = read.filter((p) => cached.get(p.n)?.method === 'ocr').length;
+    await updateIfProcessing(id, {
+      ...base,
+      ...outcome(read, requested.length > 0),
+      stage: null,
+      extractionMethod: !read.length ? null : usedOcr === 0 ? 'text' : usedOcr === read.length ? 'ocr' : 'mixed',
+      progress: { done: read.length, total: read.length },
+      processedAt: new Date(),
+    });
     return;
   }
   if (!env.OCR_ENABLED) {
-    await updateIfProcessing(id, { ...base, status: 'needs_ocr', stage: null, extractionMethod: null });
+    // A scanned selection must not lock the other pages of a textbook.
+    await updateIfProcessing(id, { ...base, status: requested.length ? 'ready' : 'needs_ocr', stage: null, extractionMethod: null });
     return;
   }
-  const targets = pages.filter((p) => p.text.length < MIN_PAGE_CHARS).length;
-  await updateIfProcessing(id, { ...base, stage: 'ocr', progress: { done: 0, total: targets } });
+  await updateIfProcessing(id, { ...base, stage: 'ocr', progress: { done: 0, total: targets.length } });
   enqueueOcr(id);
+}
+
+const sha256File = (buf: Buffer) => crypto.createHash('sha256').update(buf).digest('hex');
+const charsIn = (pages: Page[]) => pages.reduce((s, p) => s + p.text.length, 0);
+
+/** Newly read pages replace older copies of themselves; everything else the material already had is kept. */
+function mergePages(existing: Page[], read: Page[]) {
+  const numbers = new Set(read.map((p) => p.n));
+  const kept = existing.filter((p) => !numbers.has(p.n));
+  return [...(kept.length + read.length > MAX_STORED_PAGES ? [] : kept), ...read].sort((a, b) => a.n - b.n);
+}
+
+/** An unreadable selection must not lock the rest of a textbook; generation rejects it with its own message. */
+const outcome = (read: Page[], selection: boolean) => (read.length && lacksText(read) && !selection ? { status: 'failed', error: NO_OCR_TEXT } : { status: 'ready' });
+
+async function storePages(fileHash: string, pages: Array<Page & { method: 'text' | 'ocr'; confidence?: number }>) {
+  if (!pages.length) return;
+  await ExtractedPage.bulkWrite(
+    pages.map(({ n, ...p }) => ({ updateOne: { filter: { fileHash, page: n }, update: { $set: p }, upsert: true } })),
+    { ordered: false },
+  ).catch((err) => {
+    // Two uploads of the same file at once: the other one stored the same text.
+    if (!isDuplicateKeyError(err)) throw err;
+  });
+}
+
+/** Reads the pages chosen for a quiz that this material has no text for yet. Returns false when there is nothing to read. */
+export async function readSelectedPages(id: string, selected: number[]) {
+  const m = await LearningMaterial.findById(id).select('+pages').lean();
+  if (!m) return false;
+  const have = new Set(m.pages.map((p) => p.n));
+  if (selected.every((n) => have.has(n))) return false;
+  await startMaterialProcessing(id, undefined, selected);
+  return true;
 }
 
 /* --------------------------------- OCR queue --------------------------------- */
@@ -108,27 +170,34 @@ async function drain() {
 }
 
 async function runOcr(id: string) {
-  const m = await LearningMaterial.findOne({ _id: id, status: 'processing', stage: 'ocr' }).select('+pages storageKey');
+  const m = await LearningMaterial.findOne({ _id: id, status: 'processing', stage: 'ocr' }).select('+pages storageKey fileHash requestedPages');
   if (!m) return;
   const pages: Page[] = m.pages.map((p) => ({ n: p.n ?? 0, text: p.text ?? '' }));
-  const targets = pages.filter((p) => p.text.length < MIN_PAGE_CHARS).map((p) => p.n);
+  const selection = new Set(m.requestedPages ?? []);
+  const inScope = (p: Page) => !selection.size || selection.has(p.n);
+  const targets = pages.filter((p) => inScope(p) && p.text.length < MIN_PAGE_CHARS).map((p) => p.n);
   const buf = await storage().read(m.storageKey);
   const started = Date.now();
   const result = await ocrPdfPages(buf, targets, (done, total) => updateIfProcessing(id, { progress: { done, total } }).then(() => undefined));
 
-  const byPage = new Map(result.pages.map((p) => [p.n, p.text]));
-  const merged = pages.map((p) => (byPage.has(p.n) && byPage.get(p.n)!.length > p.text.length ? { n: p.n, text: byPage.get(p.n)! } : p));
-  const textChars = merged.reduce((s, p) => s + p.text.length, 0);
+  const before = new Map(pages.map((p) => [p.n, p.text]));
+  const best = result.pages.map((p) => ({ ...p, text: p.text.length > (before.get(p.n)?.length ?? 0) ? p.text : before.get(p.n)! }));
+  await storePages(m.fileHash ?? sha256File(buf), best.map((p) => ({ ...p, method: 'ocr' as const })));
+  const merged = mergePages(pages, best.map(({ n, text }) => ({ n, text })));
+  const read = merged.filter(inScope);
   const confidence = result.pages.length ? Math.round(result.pages.reduce((s, p) => s + p.confidence, 0) / result.pages.length) : undefined;
-  const common = { pages: merged, textChars, ocrConfidence: confidence, stage: null, processedAt: new Date() };
-  logger.info({ materialId: id, pages: targets.length, textChars, confidence, ms: Date.now() - started }, 'material OCR finished');
+  logger.info({ materialId: id, pages: targets.length, textChars: charsIn(read), confidence, ms: Date.now() - started }, 'material OCR finished');
 
   // Keep whatever was recognised so the teacher can inspect it, but never call an empty result a success.
-  if (lacksText(merged)) {
-    await updateIfProcessing(id, { ...common, status: 'failed', error: NO_OCR_TEXT });
-    return;
-  }
-  await updateIfProcessing(id, { ...common, status: 'ready', extractionMethod: targets.length === pages.length ? 'ocr' : 'mixed' });
+  await updateIfProcessing(id, {
+    pages: merged,
+    textChars: charsIn(merged),
+    ocrConfidence: confidence,
+    stage: null,
+    processedAt: new Date(),
+    extractionMethod: targets.length === read.length ? 'ocr' : 'mixed',
+    ...outcome(read, selection.size > 0),
+  });
 }
 
 /** Picks up work interrupted by a restart, so nothing stays `processing` forever. */

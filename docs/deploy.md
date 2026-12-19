@@ -3,7 +3,7 @@
 The frontend proxies `/api/*` to the API through a Vercel rewrite. Auth cookies are therefore first-party (`SameSite=Lax`) and are not blocked as third-party cookies.
 
 ## 1. File storage
-Uploaded PDFs are stored in the MongoDB database itself (GridFS bucket `materials`, `STORAGE_DRIVER=mongodb`), so no object store is needed and files survive restarts and redeploys. They are streamed only through authorised API routes. Each PDF (up to 15 MB) counts towards your Atlas storage quota; the free M0 tier has 512 MB in total.
+Uploaded PDFs are stored in the MongoDB database itself (GridFS bucket `materials`, `STORAGE_DRIVER=mongodb`), so no object store is needed and files survive restarts and redeploys. They are streamed only through authorised API routes. Each PDF (up to 20 MB) counts towards your Atlas storage quota; the free M0 tier has 512 MB in total.
 
 Render's instance disk is wiped on every restart, deploy and free-plan spin-down, which is why `STORAGE_DRIVER=local` is refused in production. An S3-compatible bucket (`STORAGE_DRIVER=s3` with the `S3_*` variables) remains supported but is optional.
 

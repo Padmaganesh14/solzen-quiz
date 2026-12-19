@@ -3,7 +3,7 @@ import { Router } from 'express';
 import multer from 'multer';
 import mongoose, { Types } from 'mongoose';
 import { z } from 'zod';
-import { type ClassBand, assignQuizSchema, confirmAnswerSchema, misconceptionQuerySchema, normalizeMisconceptionTag, dailyProblemDateQuerySchema, dailyProblemOverrideSchema, generationRequestSchema, objectIdSchema, questionSchema, quizSettingsSchema, type GenerationRequest } from '@portal/shared';
+import { type ClassBand, assignQuizSchema, confirmAnswerSchema, misconceptionQuerySchema, normalizeMisconceptionTag, dailyProblemDateQuerySchema, dailyProblemOverrideSchema, generationRequestSchema, objectIdSchema, questionSchema, quizSettingsSchema, readPagesSchema, type GenerationRequest } from '@portal/shared';
 import { AppError, badRequest, conflict, notFound } from '../../lib/errors';
 import { ah, ok } from '../../lib/http';
 import { guard, tenantOf } from '../../middleware/auth';
@@ -20,7 +20,7 @@ import { answerChecksFor, blockedMessage, blockingAnswerChecks, queueAnswerCheck
 import { questionFingerprint } from '../../services/ai/fingerprint';
 import { questionHash } from '../../services/ai/normalize';
 import { notify } from '../../services/notify';
-import { startMaterialProcessing } from '../../services/materials';
+import { readSelectedPages, startMaterialProcessing } from '../../services/materials';
 import { isPdf, MAX_PDF_BYTES } from '../../services/pdf';
 import { env } from '../../config/env';
 import { studentProgress } from '../../services/progress';
@@ -175,6 +175,23 @@ teacherRouter.post(
     await startMaterialProcessing(m._id.toString());
     const updated = (await LearningMaterial.findById(m._id).lean())!;
     ok(res, { material: materialView(updated) });
+  }),
+);
+
+/** Reads the pages chosen for a quiz. Returns at once when their text is stored; scanned pages continue as background OCR. */
+teacherRouter.post(
+  '/materials/:id/pages',
+  limiter({ windowMs: 60 * 60_000, max: 60, message: 'Too many processing requests. Try again later.' }),
+  validate(readPagesSchema),
+  ah(async (req, res) => {
+    const ctx = tenantOf(req);
+    const m = await LearningMaterial.findOne({ _id: idParam(req), institutionId: ctx.institutionId, teacherId: ctx.userId }).lean();
+    if (!m) throw notFound('Material not found');
+    if (m.status !== 'ready') throw conflict('This material is not ready yet. Try again when its status is Completed.');
+    const pages = [...new Set(req.body.pages as number[])].sort((a, b) => a - b);
+    if (pages[pages.length - 1] > m.pageCount) throw badRequest(`This file has ${m.pageCount} pages`);
+    await readSelectedPages(m._id.toString(), pages);
+    ok(res, { material: materialView((await LearningMaterial.findById(m._id).lean())!) });
   }),
 );
 

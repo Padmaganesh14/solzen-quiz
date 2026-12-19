@@ -2,6 +2,7 @@ import clsx from 'clsx';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { MAX_PDF_MB, MAX_QUIZ_PAGES } from '@portal/shared';
 import { toast } from 'sonner';
 import { AlertTriangle, BarChart3, Loader2, RotateCcw, ScanText, CalendarCheck, CheckCircle2, ClipboardList, Eye, FileText, GraduationCap, Plus, Shapes, Target, Trash2, Upload } from 'lucide-react';
 import { AccuracyList, ChartCard } from '@/components/charts';
@@ -186,7 +187,7 @@ export function MaterialsPage() {
   const pick = (f?: File) => {
     if (!f) return;
     if (f.type && f.type !== 'application/pdf') return toast.error('Only PDF files are accepted');
-    if (f.size > 15 * 1024 * 1024) return toast.error('PDF must be 15 MB or smaller');
+    if (f.size > MAX_PDF_MB * 1024 * 1024) return toast.error(`PDF must be ${MAX_PDF_MB} MB or smaller`);
     setFile(f);
     if (!title) setTitle(f.name.replace(/\.pdf$/i, ''));
   };
@@ -236,7 +237,7 @@ export function MaterialsPage() {
           <button type="button" onClick={() => input.current?.click()} onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); pick(e.dataTransfer.files[0]); }} className="flex w-full flex-col items-center rounded-xl border border-dashed border-line bg-ivory/60 px-4 py-8 text-center hover:border-forest-500/50">
             <Upload className="mb-2 h-6 w-6 text-forest" />
             <span className="font-medium">{file ? file.name : 'Drop a PDF here or click to browse'}</span>
-            <span className="text-[12.5px] text-ink-muted">PDF only, up to 15 MB and 300 pages</span>
+            <span className="text-[12.5px] text-ink-muted">PDF only, up to {MAX_PDF_MB} MB. You can use up to {MAX_QUIZ_PAGES} pages per quiz.</span>
           </button>
           <input ref={input} type="file" accept="application/pdf,.pdf" className="sr-only" onChange={(e) => pick(e.target.files?.[0])} />
           <Input label="Title" value={title} onChange={(e) => setTitle(e.target.value)} />
@@ -302,7 +303,7 @@ function MaterialPreview({ material, onClose }: { material: Material | null; onC
               <p className="whitespace-pre-wrap rounded-lg bg-ivory p-3 text-[13px] text-ink-soft">{p.preview || 'No text on this page.'}</p>
             </div>
           ))}
-          {q.data && q.data.pages.length === 0 && <p className="text-[13px] text-ink-muted">No text has been extracted from this file.</p>}
+          {q.data && q.data.pages.length === 0 && <p className="text-[13px] text-ink-muted">{q.data.material.pageCount > MAX_QUIZ_PAGES ? 'Pages of this file are read when you choose them for a quiz.' : 'No text has been extracted from this file.'}</p>}
         </div>
       )}
     </Modal>

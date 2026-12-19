@@ -6,9 +6,9 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { toast } from 'sonner';
 import clsx from 'clsx';
 import { BookText, CheckCircle2, Database, FileText, Layers, Loader2, Plus, Sparkles, Trash2, Upload, type LucideIcon } from 'lucide-react';
-import { quizSettingsSchema, type GenerationRequest } from '@portal/shared';
+import { MAX_PDF_MB, MAX_QUIZ_PAGES, quizSettingsSchema, type GenerationRequest } from '@portal/shared';
 import { Badge, Button, Card, Input, Notice, PageHeader, Select, Textarea } from '@/components/ui';
-import { api, apiRequest, errorMessage } from '@/lib/api';
+import { ApiError, api, apiRequest, errorMessage } from '@/lib/api';
 import { useTeacherLookups, type GenerationJobView, type Material, type QuizSettingsValues } from './api';
 import { DEFAULT_SETTINGS, QuizSettingsFields } from './QuizSettingsFields';
 
@@ -22,6 +22,44 @@ const METHODS: Array<{ id: Method; label: string; hint: string; icon: LucideIcon
   { id: 'topic', label: 'Single topic', hint: 'One focused topic', icon: BookText },
   { id: 'topics', label: 'Multiple topics', hint: 'A combined quiz', icon: Layers },
 ];
+
+/** "12-30, 45" → page numbers, or null when the text is not a valid list for this file. */
+export function parsePages(text: string, pageCount: number): number[] | null {
+  const out = new Set<number>();
+  for (const part of text.split(',').map((x) => x.trim()).filter(Boolean)) {
+    const m = /^(\d{1,4})(?:\s*[-–]\s*(\d{1,4}))?$/.exec(part);
+    if (!m) return null;
+    const from = Number(m[1]);
+    const to = Number(m[2] ?? m[1]);
+    if (from < 1 || to < from || to > pageCount) return null;
+    for (let n = from; n <= to; n++) out.add(n);
+  }
+  return [...out].sort((a, b) => a - b);
+}
+
+/** Long textbooks: the teacher types the pages, and only those are read. */
+function PageRange({ pageCount, onChange }: { pageCount: number; onChange: (p: number[]) => void }) {
+  const [text, setText] = useState('');
+  const parsed = parsePages(text, pageCount);
+  const error = parsed === null ? `Use page numbers from 1 to ${pageCount}, such as 12-30, 45` : parsed.length > MAX_QUIZ_PAGES ? `Choose up to ${MAX_QUIZ_PAGES} pages. You chose ${parsed.length}.` : undefined;
+  return (
+    <div className="space-y-1">
+      <Input
+        label="Pages for this quiz"
+        id="quiz-source-pages"
+        placeholder="12-30, 45"
+        value={text}
+        error={error}
+        onChange={(e) => {
+          setText(e.target.value);
+          const next = parsePages(e.target.value, pageCount);
+          onChange(next && next.length <= MAX_QUIZ_PAGES ? next : []);
+        }}
+      />
+      <p className="text-[12.5px] text-ink-muted">This file has {pageCount} pages. Choose up to {MAX_QUIZ_PAGES}; only those pages are read.</p>
+    </div>
+  );
+}
 
 function PagePicker({ materialId, selected, onChange }: { materialId: string; selected: number[]; onChange: (p: number[]) => void }) {
   const q = useQuery({ queryKey: ['teacher', 'material', materialId], queryFn: () => api.get<{ material: Material; pages: Array<{ n: number; chars: number; preview: string }> }>(`/teacher/materials/${materialId}`) });
@@ -99,9 +137,13 @@ export function QuizBuilderPage() {
   };
   const readyMaterials = useMemo(() => materials.data?.items.filter((m) => m.status === 'ready') ?? [], [materials.data]);
 
+  /** The chosen file when it is too long to use whole. */
+  const longMaterial = readyMaterials.find((m) => m.id === materialId && m.pageCount > MAX_QUIZ_PAGES);
+
   // Upload a PDF without leaving the builder; text is extracted (or OCR'd) by the existing materials service.
   const uploadPdf = useMutation({
-    mutationFn: (file: File) => {
+    mutationFn: async (file: File) => {
+      if (file.size > MAX_PDF_MB * 1024 * 1024) throw new ApiError(413, 'TOO_LARGE', `PDF must be ${MAX_PDF_MB} MB or smaller`);
       const fd = new FormData();
       fd.append('file', file);
       const subject = form.getValues('subjectName');
@@ -153,6 +195,7 @@ export function QuizBuilderPage() {
   const buildSource = (): { source: GenerationRequest['source'] } | { error: string; focusId: string } => {
     if (method === 'pdf') {
       if (!materialId) return { error: pendingMaterial ? 'Wait until the PDF has been read' : readyMaterials.length ? 'Choose a PDF' : 'Upload a PDF first, or pick another source', focusId: 'quiz-source-material' };
+      if (longMaterial && !pages.length) return { error: `Choose the pages to use (up to ${MAX_QUIZ_PAGES})`, focusId: 'quiz-source-pages' };
       return { source: { method: 'pdf', materialId, pages: pages.length ? pages : undefined } };
     }
     if (method === 'topic') {
@@ -168,8 +211,18 @@ export function QuizBuilderPage() {
   };
 
   const start = useMutation({
-    mutationFn: (body: GenerationRequest) =>
-      apiRequest<{ jobId: string }>('/ai/quizzes/generate', { method: 'POST', body, headers: { 'Idempotency-Key': idempotency.current } }),
+    mutationFn: async (body: GenerationRequest) => {
+      // Only the chosen pages of a long textbook are read; scanned ones take a few seconds each.
+      if (longMaterial && body.source.method === 'pdf') {
+        let { material: m } = await api.post<{ material: Material }>(`/teacher/materials/${longMaterial.id}/pages`, { pages: body.source.pages });
+        while (isBusy(m)) {
+          await new Promise((r) => setTimeout(r, 2000));
+          m = (await api.get<{ material: Material }>(`/teacher/materials/${longMaterial.id}`)).material;
+        }
+        if (m.status !== 'ready') throw new ApiError(422, 'PAGES_UNREADABLE', m.error ?? 'The chosen pages could not be read.');
+      }
+      return apiRequest<{ jobId: string }>('/ai/quizzes/generate', { method: 'POST', body, headers: { 'Idempotency-Key': idempotency.current } });
+    },
     onSuccess: (r) => setJobId(r.jobId),
     onError: (e) => toast.error(errorMessage(e)),
   });
@@ -251,7 +304,7 @@ export function QuizBuilderPage() {
                     {pending && <span className="flex items-center gap-2 text-[13px] text-ink-muted"><Loader2 className="h-3.5 w-3.5 animate-spin" /> Reading {pending.title}{pending.progress.total ? ` (${pending.progress.done}/${pending.progress.total} pages)` : ''}…</span>}
                     {!readyMaterials.length && !pending && <span className="text-[12.5px] text-ink-muted">Or manage files in <Link to="/teacher/materials" className="underline">Course materials</Link>.</span>}
                   </div>
-                  {materialId && <PagePicker materialId={materialId} selected={pages} onChange={setPages} />}
+                  {materialId && (longMaterial ? <PageRange key={materialId} pageCount={longMaterial.pageCount} onChange={setPages} /> : <PagePicker materialId={materialId} selected={pages} onChange={setPages} />)}
                   <p className="text-[12.5px] text-ink-muted">Questions are generated only from the text of the selected pages. Large selections are sampled to stay within budget.</p>
                 </>
               )}

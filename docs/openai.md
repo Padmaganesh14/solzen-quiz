@@ -50,8 +50,8 @@ GEMINI_MODEL=gemini-2.5-flash # any Gemini model that supports JSON-schema outpu
 
 ## PDF processing
 
-- Uploads are limited to 15 MB, and the file is checked for the `%PDF-` signature (not the filename or MIME type).
-- The file is stored in object storage; text is extracted per page with pdf.js (up to 300 pages, 12k characters per page).
+- Uploads are limited to 20 MB, and the file is checked for the `%PDF-` signature (not the filename or MIME type).
+- The file is stored in object storage; text is extracted per page with pdf.js (12k characters per page). Files up to 50 pages are read whole; for longer ones only the pages chosen for a quiz (up to 50) are read. Extracted pages are stored by the file's SHA-256 and reused when the same file is uploaded again.
 - Teachers choose pages. Only selected text is sent to the model, sampled in evenly spaced windows when it exceeds ~24k characters (~6k tokens).
 
 ## OCR for scanned PDFs

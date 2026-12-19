@@ -12,3 +12,4 @@ export * from './Gamification';
 export * from './Learning';
 export * from './Feedback';
 export * from './AnswerCheck';
+export * from './Extraction';

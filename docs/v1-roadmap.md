@@ -176,7 +176,8 @@ Built in slices; each is tested and documented before the next.
 |---|---|---|
 | 2.1 | Independent answer check that blocks publishing | Done |
 | 2.1a | Corrections: approved questions only in student practice; interim feedback and retries as §8 | Done |
-| 2.2 | Uploads: PDF to 20 MB / 50 selected pages, SHA-256 extraction reuse, photos, DOCX, pasted text, Tamil OCR | In progress |
+| 2.2a | PDF uploads to 20 MB, up to 50 selected pages per quiz, SHA-256 extraction reuse | Done |
+| 2.2b | Photos, DOCX, pasted text, Tamil OCR | Not started |
 | 2.3 | Question details: concept, Bloom level, class band, source page; question bank used first | Not started |
 | 2.4 | Teacher review of held feedback; teacher edits kept per school (decided 2026-12-19); reports (3 hide an explanation) | Not started |
 | 2.5 | Redis locks and a separate BullMQ worker | Needs a Redis service |
@@ -209,3 +210,18 @@ Built in slices; each is tested and documented before the next.
 **Deployment:** no new services or variables. During an AI outage each request makes at most one more call than before.
 
 **Known limitation:** wrong ideas are stored in English, so interim feedback is in English even when Tamil was requested (the page says so).
+
+#### Slice 2.2a: PDF uploads (§3, §8)
+
+- PDFs up to 20 MB (was 15 MB), of any length (was the first 300 pages).
+- A quiz uses at most 50 pages. Files up to 50 pages work as before. For longer files the teacher enters the pages ("12-30, 45"), and only those are read; scanned pages go through OCR in the background as before.
+- Extracted pages are stored by the file's SHA-256. The same file uploaded again, by anyone, is not read again. Only the text is shared: a teacher reaches it through their own upload, and no school sees another's files or titles.
+- Existing uploads keep working and keep their text. One longer than 50 pages now needs a page selection before it is used for a new quiz.
+
+**Database** (additive): new collection `extractedpages` (unique `fileHash` + `page`); optional `learningmaterials.fileHash` and `requestedPages`. Older uploads get their hash the next time they are processed; no backfill.
+
+**API:** new `POST /api/teacher/materials/:id/pages` `{pages}`. `POST /api/ai/quizzes/generate` accepts at most 50 pages, and returns 400 when a long file has no selection or the pages have not been read.
+
+**Deployment:** no new services or variables. Files stay in GridFS, so larger uploads use more Atlas storage (512 MB on the free tier). Uploads are held in memory while they are processed: allow for 20 MB per simultaneous upload.
+
+**Known limitations:** stored page text is kept when a material is deleted, because other uploads of the file may use it. Text quality of 20 MB files on the production instance size has not been load-tested.

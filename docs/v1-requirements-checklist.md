@@ -3,7 +3,7 @@
 Every requirement in *Solzen Quiz Portal Developer Requirements v1.0* with its current status.
 **Done** = implemented and covered by an automated test (named). **Partial** = some of it exists; the gap is stated. **Not started**. Updated at the end of each phase; see [v1-roadmap.md](v1-roadmap.md).
 
-Last updated: Phase 2, slice 2.1a (2026-12-19).
+Last updated: Phase 2, slice 2.2a (2026-12-19).
 
 ## §1 Product and roles
 
@@ -38,8 +38,8 @@ Last updated: Phase 2, slice 2.1a (2026-12-19).
 | Requirement | Status | Evidence / gap |
 |---|---|---|
 | Topic with board/class/subject/chapter pre-selected | Partial | Topic and subject only. Phases 2-4 |
-| Photos with OCR (English and Tamil), PDF ≤ 20 MB / 50 pages with page range, DOCX, pasted text | Partial | PDF ≤ 15 MB with page selection, English OCR. Phase 2 |
-| Same file (SHA-256) reuses extraction | Not started | Phase 2 |
+| Photos with OCR (English and Tamil), PDF ≤ 20 MB / 50 pages with page range, DOCX, pasted text | Partial | PDF ≤ 20 MB, up to 50 selected pages: Done (`materials-pages.test.ts` "accepts a long textbook and reads only the selected pages"). English OCR only; photos, DOCX and pasted text: slice 2.2b |
+| Same file (SHA-256) reuses extraction | **Done** for PDF | `materials-pages.test.ts` "reuses text already extracted from the same file, across schools" |
 | Per question: stem, options, key, concept tag, Bloom level, difficulty, class band, source page | Partial | Stem, options, key, topic, difficulty. Phase 2 |
 | Wrong idea per wrong option, from common errors | Done | `misconceptionTag` (existing; `learning.test.ts`) |
 | Separate AI call solves the question; "Check answer" blocks publish | **Done** | `answer-check.test.ts` "solves AI-written questions… without showing the solver the key", "blocks publishing when the solution differs, until the teacher confirms"; client `answer-check.test.tsx`. Accuracy itself is unmeasured (§11) |

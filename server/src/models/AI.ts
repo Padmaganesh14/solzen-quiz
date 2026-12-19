@@ -1,7 +1,7 @@
 import { Schema, model, type InferSchemaType, type Types } from 'mongoose';
 import { DIFFICULTIES, OPTION_IDS } from '@portal/shared';
 
-// `misconceptionTag` labels what a wrong option represents. Teacher-facing only; never sent to students.
+// `misconceptionTag` labels what a wrong option represents. Students see only the one behind their own wrong answer, as interim feedback after submitting.
 const optionSchema = new Schema({ id: { type: String, enum: OPTION_IDS, required: true }, text: { type: String, required: true }, misconceptionTag: { type: String, maxlength: 80 } }, { _id: false });
 
 /**
@@ -116,6 +116,10 @@ const learningMaterialSchema = new Schema(
     subjectName: String,
     originalName: String,
     storageKey: { type: String, required: true },
+    /** SHA-256 of the file; finds text already extracted from the same file. Missing on older uploads until they are processed again. */
+    fileHash: String,
+    /** Pages the teacher last asked to read. Empty: the whole file (only for files within the per-quiz page limit). */
+    requestedPages: { type: [Number], default: [] },
     sizeBytes: Number,
     pageCount: { type: Number, default: 0 },
     /** Extracted text per page (kept separate from the binary, which lives in object storage). */

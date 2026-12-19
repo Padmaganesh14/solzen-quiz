@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { Types } from 'mongoose';
-import { normalizeMisconceptionTag, OPTION_IDS, questionSchema, type Difficulty, type GenerationRequest, type QuestionInput } from '@portal/shared';
+import { MAX_QUIZ_PAGES, normalizeMisconceptionTag, OPTION_IDS, questionSchema, type Difficulty, type GenerationRequest, type QuestionInput } from '@portal/shared';
 import { AppError, badRequest, isDuplicateKeyError, notFound, serviceUnavailable, tooMany } from '../../lib/errors';
 import { logger } from '../../lib/logger';
 import { AIUsageLog, GenerationJob, LearningMaterial, Question, QuizGenerationCache } from '../../models/AI';
@@ -108,7 +108,7 @@ export async function prepare(request: GenerationRequest, actor: Actor): Promise
   let truncated = false;
   let summary: string;
   if (request.source.method === 'pdf') {
-    const material = await LearningMaterial.findOne({ _id: request.source.materialId, institutionId: actor.institutionId, teacherId: actor.userId }).select('+pages title status error');
+    const material = await LearningMaterial.findOne({ _id: request.source.materialId, institutionId: actor.institutionId, teacherId: actor.userId }).select('+pages title status error pageCount');
     if (!material) throw notFound('Material not found');
     if (material.status !== 'ready') {
       throw badRequest(
@@ -119,6 +119,10 @@ export async function prepare(request: GenerationRequest, actor: Actor): Promise
             : 'This material is still being processed. Try again when its status is Completed.',
       );
     }
+    const chosen = request.source.pages?.length ? request.source.pages : undefined;
+    if (!chosen && material.pageCount > MAX_QUIZ_PAGES) throw badRequest(`This file has ${material.pageCount} pages. Choose up to ${MAX_QUIZ_PAGES} pages for a quiz.`);
+    const stored = new Set(material.pages.map((p) => p.n));
+    if (chosen?.some((n) => n <= material.pageCount && !stored.has(n))) throw badRequest('The selected pages have not been read yet. Select them again and wait until they are ready.');
     const sel = selectSourceText(material.pages.map((p) => ({ n: p.n ?? 0, text: p.text ?? '' })), request.source.pages);
     if (sel.text.length < 200) throw badRequest('The selected pages contain too little text to generate questions from');
     sourceText = sel.text;

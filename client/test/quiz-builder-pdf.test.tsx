@@ -6,11 +6,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { QuizBuilderPage } from '@/features/teacher/QuizBuilderPage';
 
 type Call = { method: string; path: string; body: unknown };
-const material = { id: 'm1', title: 'Photosynthesis notes', pageCount: 3, textChars: 900, status: 'ready', stage: null, progress: { done: 3, total: 3 }, extractionMethod: 'text', ocrConfidence: null, ocrAvailable: true, createdAt: '2026-01-01', processedAt: '2026-01-01' };
+const baseMaterial = { id: 'm1', title: 'Photosynthesis notes', pageCount: 3, textChars: 900, status: 'ready', stage: null, progress: { done: 3, total: 3 }, extractionMethod: 'text', ocrConfidence: null, ocrAvailable: true, createdAt: '2026-01-01', processedAt: '2026-01-01' };
 
-function stubApi(opts: { job?: 'fails' } = {}) {
+function stubApi(opts: { job?: 'fails'; pageCount?: number } = {}) {
   const calls: Call[] = [];
   let uploaded = false;
+  const material = { ...baseMaterial, pageCount: opts.pageCount ?? 3 };
   const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
   vi.stubGlobal(
     'fetch',
@@ -27,6 +28,7 @@ function stubApi(opts: { job?: 'fails' } = {}) {
       }
       if (p === '/api/teacher/materials') return json(200, { data: { items: uploaded ? [material] : [] } });
       if (p === '/api/teacher/materials/m1') return json(200, { data: { material, pages: [1, 2, 3].map((n) => ({ n, chars: 300, preview: `Page ${n} text` })) } });
+      if (p === '/api/teacher/materials/m1/pages') return json(200, { data: { material } });
       if (p === '/api/ai/quizzes/generate') return json(202, { data: { jobId: 'job1' } });
       if (p === '/api/ai/jobs/job1') {
         if (opts.job === 'fails') return json(200, { data: { id: 'job1', status: 'failed', cacheHit: false, warnings: [], questions: [], error: 'The AI provider’s rate limit or usage quota was reached. Wait a minute and try again.' } });
@@ -85,6 +87,41 @@ describe('Quiz builder: PDF generation', () => {
     expect(gen.body).toMatchObject({ subject: 'Biology', source: { method: 'pdf', materialId: 'm1', pages: [2] } });
     // The API key never reaches the browser: no request or response carries it.
     expect(JSON.stringify(calls)).not.toMatch(/api[_-]?key/i);
+  });
+
+  it('rejects a PDF over 20 MB before uploading it', async () => {
+    const calls = stubApi();
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(screen.getByRole('radio', { name: /From a PDF/ }));
+    const big = new File(['%PDF-1.4'], 'big.pdf', { type: 'application/pdf' });
+    Object.defineProperty(big, 'size', { value: 20 * 1024 * 1024 + 1 });
+    await user.upload(screen.getByLabelText('PDF file'), big);
+    expect(await screen.findByText('PDF must be 20 MB or smaller')).toBeTruthy();
+    expect(calls.some((c) => c.path === '/api/teacher/materials' && c.method === 'POST')).toBe(false);
+  });
+
+  it('asks for pages of a long textbook and reads only those before generating', async () => {
+    const calls = stubApi({ pageCount: 400 });
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(screen.getByRole('radio', { name: /From a PDF/ }));
+    await user.upload(screen.getByLabelText('PDF file'), new File(['%PDF-1.4'], 'book.pdf', { type: 'application/pdf' }));
+    const range = await screen.findByLabelText('Pages for this quiz');
+    await fillSettings(user);
+    await user.click(screen.getByRole('button', { name: /Generate questions/ }));
+    expect(calls.some((c) => c.path === '/api/ai/quizzes/generate')).toBe(false); // pages are required
+
+    await user.type(range, '1-60');
+    expect(screen.getByText('Choose up to 50 pages. You chose 60.')).toBeTruthy();
+    await user.clear(range);
+    await user.type(range, '12-14, 45');
+    await user.click(screen.getByRole('button', { name: /Generate questions/ }));
+    expect(await screen.findByText('1 questions ready for review')).toBeTruthy();
+    const order = calls.filter((c) => c.method === 'POST' && /pages|generate/.test(c.path));
+    expect(order.map((c) => c.path)).toEqual(['/api/teacher/materials/m1/pages', '/api/ai/quizzes/generate']);
+    expect(order[0].body).toEqual({ pages: [12, 13, 14, 45] });
+    expect(order[1].body).toMatchObject({ source: { method: 'pdf', materialId: 'm1', pages: [12, 13, 14, 45] } });
   });
 
   it('shows the server’s generation error instead of failing silently', async () => {

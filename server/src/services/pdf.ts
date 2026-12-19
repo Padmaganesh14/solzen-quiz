@@ -1,5 +1,6 @@
-export const MAX_PDF_BYTES = 15 * 1024 * 1024;
-export const MAX_PDF_PAGES = 300;
+import { MAX_PDF_MB } from '@portal/shared';
+
+export const MAX_PDF_BYTES = MAX_PDF_MB * 1024 * 1024;
 /** Per-page text cap keeps the stored document well under MongoDB's 16 MB limit. */
 const MAX_PAGE_CHARS = 12_000;
 /** A page with fewer characters than this is treated as an image (scanned) page. */
@@ -22,6 +23,8 @@ export function isPdf(buf: Buffer) {
   return buf.length > 5 && buf.subarray(0, 5).toString('latin1') === '%PDF-';
 }
 
+export const allPages = (pageCount: number) => Array.from({ length: pageCount }, (_, i) => i + 1);
+
 export interface ExtractedPdf {
   pageCount: number;
   pages: Array<{ n: number; text: string }>;
@@ -33,8 +36,9 @@ export interface ExtractedPdf {
 /**
  * Extracts text page by page on the server with pdf.js. Scanned PDFs yield little or no
  * text and are flagged `needsOcr`; `ocrPdfPages` then recognises them from rendered page images.
+ * Reads only the pages `choose` returns for the document's page count.
  */
-export async function extractPdfText(buf: Buffer): Promise<ExtractedPdf> {
+export async function extractPdfText(buf: Buffer, choose: (pageCount: number) => number[] = allPages): Promise<ExtractedPdf> {
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
   const task = pdfjs.getDocument({
     data: new Uint8Array(buf),
@@ -44,9 +48,9 @@ export async function extractPdfText(buf: Buffer): Promise<ExtractedPdf> {
   });
   const doc = await task.promise;
   try {
-    const pageCount = Math.min(doc.numPages, MAX_PDF_PAGES);
     const pages: ExtractedPdf['pages'] = [];
-    for (let n = 1; n <= pageCount; n++) {
+    for (const n of choose(doc.numPages)) {
+      if (n < 1 || n > doc.numPages) continue;
       const page = await doc.getPage(n);
       const content = await page.getTextContent();
       const text = tidy(content.items.map((i) => ('str' in i ? i.str + (i.hasEOL ? '\n' : ' ') : '')).join(''));
