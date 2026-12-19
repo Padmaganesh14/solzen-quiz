@@ -116,7 +116,7 @@ export async function finalizeAttempt(attempt: Attempt, version: Version, reason
       unansweredCount: result.unansweredCount,
       topicStats: result.topicStats,
     },
-    { new: true },
+    { returnDocument: 'after' },
   );
   if (!closed) return (await QuizAttempt.findById(attempt._id))!; // already closed by a concurrent request
   await Promise.all(
@@ -221,7 +221,7 @@ export async function resumeExam(attempt: Attempt & { sessionKeyHash?: string | 
       // Recorded for the teacher; recovery is allowed, so it does not count towards the limit.
       ...(recovery ? { $push: { violations: { $each: [{ type: 'REFRESH', at: now, counted: false, detail: 'Attempt recovered' }], $slice: -MAX_STORED_VIOLATIONS } } } : {}),
     },
-    { new: true },
+    { returnDocument: 'after' },
   );
   if (!updated) return sessionResponse((await QuizAttempt.findById(attempt._id))!, false);
   return sessionResponse(updated, recovery, key);
@@ -393,7 +393,7 @@ export async function recordViolation(attempt: Attempt, v: Version, input: Viola
   const updated = await QuizAttempt.findOneAndUpdate(
     { _id: attempt._id, status: 'in_progress', $or: [{ lastViolationAt: null }, { lastViolationAt: { $lt: new Date(now.getTime() - VIOLATION_DEDUPE_MS) } }] },
     { $push: { violations: { $each: [entry], $slice: -MAX_STORED_VIOLATIONS } }, $inc: { violationCount: counted ? 1 : 0 }, $set: { lastViolationAt: now } },
-    { new: true },
+    { returnDocument: 'after' },
   );
   const base = { violationLimit: policy.violationLimit, policy: policy.violationPolicy };
   if (!updated) {

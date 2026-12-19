@@ -79,7 +79,7 @@ export async function seedDemo() {
     const studentPw = await pw(DEMO_ACCOUNTS.student.password);
     const students = await User.create(
       names.map((n, i) => ({
-        role: 'student',
+        role: 'student' as const,
         institutionId: iid,
         fullName: n,
         username: isMain && i === 0 ? DEMO_ACCOUNTS.student.username : `${spec.prefix}${n.toLowerCase().replace(/\s+/g, '.')}`,
@@ -112,13 +112,13 @@ const DEMO_QUESTIONS: Array<{ topic: string; q: string; tags?: Array<string | nu
 ];
 
 async function seedQuizActivity(institutionId: Types.ObjectId, teacherId: Types.ObjectId, subjectId: Types.ObjectId, classId: Types.ObjectId, studentIds: Types.ObjectId[], variant = 0) {
-  const ids = ['A', 'B', 'C', 'D'];
+  const ids = ['A', 'B', 'C', 'D'] as const;
   const questions = DEMO_QUESTIONS.map((d, i) => {
     // Misconception tags on wrong options (teacher-only) so the misconception analytics have demo data.
     const options = d.opts.map((text, j) => ({ id: ids[j], text, ...(d.tags?.[j] ? { misconceptionTag: d.tags[j]! } : {}) }));
-    return { qid: `demo${i + 1}`, questionHash: questionHash({ question: d.q, options }), question: d.q, options, correctOptionId: ids[d.c], explanation: d.e, topic: d.topic, difficulty: 'Medium', marks: 1 };
+    return { qid: `demo${i + 1}`, questionHash: questionHash({ question: d.q, options }), question: d.q, options, correctOptionId: ids[d.c], explanation: d.e, topic: d.topic, difficulty: 'Medium' as const, marks: 1 };
   });
-  const settings = { title: 'Algebra & ratios check-in', subjectId, subjectName: 'Mathematics', language: 'English', difficulty: 'Medium', marksPerQuestion: 1, negativeMarking: 0, durationMinutes: 20, maxAttempts: 2, immediateFeedback: true, showCorrectAnswers: true, displayMode: 'one' };
+  const settings = { title: 'Algebra & ratios check-in', subjectId, subjectName: 'Mathematics', language: 'English', difficulty: 'Medium' as const, marksPerQuestion: 1, negativeMarking: 0, durationMinutes: 20, maxAttempts: 2, immediateFeedback: true, showCorrectAnswers: true, displayMode: 'one' as const };
   const quiz = await Quiz.create({ institutionId, teacherId, ...settings, questions, status: 'published', hasUnpublishedChanges: false, latestVersion: 1, source: { method: 'topics', summary: 'Linear equations, Ratios, Percentages' } });
   const version = await QuizVersion.create({ institutionId, quizId: quiz._id, teacherId, version: 1, ...settings, questions, totalMarks: questions.length });
   quiz.latestVersionId = version._id;

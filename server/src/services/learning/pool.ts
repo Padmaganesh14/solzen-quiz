@@ -1,4 +1,5 @@
 import type { Types } from 'mongoose';
+import type { Difficulty, OptionId } from '@portal/shared';
 import { escapeRegex } from '../../lib/http';
 import { Class, Enrollment, Subject } from '../../models/Academic';
 import { Quiz, QuizAssignment, QuizVersion } from '../../models/Quiz';
@@ -13,12 +14,12 @@ export interface BankQuestion {
   qid: string;
   subjectName: string;
   question: string;
-  options: Array<{ id: string; text: string; misconceptionTag?: string }>;
-  correctOptionId: string;
+  options: Array<{ id: OptionId; text: string; misconceptionTag?: string }>;
+  correctOptionId: OptionId;
   explanation: string;
   topic: string;
   topicKey: string;
-  difficulty: string;
+  difficulty: Difficulty;
 }
 
 /**

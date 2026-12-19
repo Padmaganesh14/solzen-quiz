@@ -24,6 +24,7 @@ export function mixCounts(total: number): DifficultyMix {
 }
 
 export const OPTION_IDS = ['A', 'B', 'C', 'D', 'E', 'F'] as const;
+export type OptionId = (typeof OPTION_IDS)[number];
 
 /**
  * Common subjects offered in the quiz builder alongside the institution's own subjects, so a

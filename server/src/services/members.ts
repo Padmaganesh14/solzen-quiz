@@ -100,7 +100,7 @@ async function applyStatus(user: InstanceType<typeof User>, status: 'active' | '
   if (status === 'suspended') await Session.updateMany({ userId: user._id, revokedAt: null }, { revokedAt: new Date() }, { session });
 }
 
-export async function setMemberStatus(filter: { _id: Types.ObjectId; institutionId?: Types.ObjectId; role?: { $in: string[] } | string }, status: 'active' | 'suspended') {
+export async function setMemberStatus(filter: { _id: Types.ObjectId; institutionId?: Types.ObjectId; role?: MemberRole }, status: 'active' | 'suspended') {
   const user = await User.findOne(filter);
   if (!user) throw notFound('Account not found');
   await applyStatus(user, status);
@@ -109,7 +109,7 @@ export async function setMemberStatus(filter: { _id: Types.ObjectId; institution
 }
 
 /** Issues a fresh invite (never activated) or reset link (active accounts) and emails it when possible. */
-export async function issueCredentialLink(filter: { _id: Types.ObjectId; institutionId?: Types.ObjectId; role?: { $in: string[] } | string }, actor: Types.ObjectId) {
+export async function issueCredentialLink(filter: { _id: Types.ObjectId; institutionId?: Types.ObjectId; role?: MemberRole }, actor: Types.ObjectId) {
   const user = await User.findOne(filter);
   if (!user) throw notFound('Account not found');
   if (user.status === 'suspended') throw badRequest('Reactivate the account before resetting its credentials');

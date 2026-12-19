@@ -84,7 +84,7 @@ export async function persistQuestions(questions: ValidQuestion[], scope: 'globa
     const filter = { scope, institutionId, questionHash: q.questionHash };
     const doc = { ...filter, question: q.question, options: q.options, correctOptionId: q.correctOptionId, explanation: q.explanation, topic: q.topic, difficulty: q.difficulty, ...questionDetails(q), subject: meta.subject, language: meta.language };
     try {
-      const saved = await Question.findOneAndUpdate(filter, { $setOnInsert: doc }, { upsert: true, new: true });
+      const saved = await Question.findOneAndUpdate(filter, { $setOnInsert: doc }, { upsert: true, returnDocument: 'after' });
       ids.push(saved._id);
     } catch (err) {
       if (!isDuplicateKeyError(err)) throw err;

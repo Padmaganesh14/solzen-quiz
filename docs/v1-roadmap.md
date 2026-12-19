@@ -184,7 +184,8 @@ Built in slices; each is tested and documented before the next.
 | 2.3d | True/false questions | Done |
 | 2.3e | Numeric answers | Needs decisions (see slice 2.3d) |
 | 2.4 | Teacher review of held feedback; teacher edits kept per school (decided 2026-12-19); reports (3 hide an explanation) | Done (before 2.3) |
-| 2.5 | Redis locks and a separate BullMQ worker | Needs a Redis service |
+| 2.5 | Redis locks and a separate BullMQ worker | Deferred by decision (2026-12-19); see below |
+| 2.6 | Database driver security update | Done |
 
 #### Slice 2.1: independent answer check (§3)
 
@@ -315,3 +316,47 @@ Built in slices; each is tested and documented before the next.
 **Deployment:** no new packages, services or variables. Deploy the server before the client, or the new buttons fail until it is up.
 
 **Known limitations:** reports are counted per school, so one school's reports never hide an explanation elsewhere; a fault in a shared explanation has to be reported in each school (a super-admin view belongs to Phase 6). An explanation still being prepared cannot be written by hand. If a teacher changes a check question a student has already answered, that student sees the new question with their old choice. Bumping the feedback prompt version creates new explanations, and school versions of the old ones are then no longer used.
+
+#### Slice 2.5: Redis and BullMQ (deferred)
+
+Decision of 2026-12-19: keep the MongoDB locks and add no new service for now. The requirement in §8 (one AI call when 45 students need the same content) is already met and tested.
+
+**How it works today:** a unique key in MongoDB makes the first caller the owner; others wait or reuse the result. Locks have a time limit, so another caller takes over after a crash. Jobs run inside the API process.
+
+**Current limitations**
+
+- AI jobs share memory and processor time with the API. A restart fails running question jobs (the teacher tries again); feedback jobs resume by themselves.
+- Waiting callers check the database at intervals instead of being told at once.
+- Timed work (retries, closing overdue attempts) runs in every API process. This is safe, because each item is claimed first, but it is repeated work when there are several processes.
+- Request rate limits are counted per process, so with several processes the real limit is higher.
+
+**Redis becomes necessary when any of these is true**
+
+1. The API runs as more than one process or server (shared rate limits, one scheduler).
+2. AI or OCR jobs slow down students' requests, or teachers regularly wait for a queue.
+3. Restarts during the day often interrupt question jobs.
+4. The nightly export or the re-check scheduler of later phases needs guaranteed, timed jobs.
+
+**What keeps the change small:** callers only use `acquire`, `complete`, `fail` and `waitForEntry` (`services/ai/cache.ts`), `startGeneration`, `queueFeedbackBuild` and `queueAnswerChecks`. Redis would replace the inside of these functions. The stored results stay in MongoDB, so no data has to move.
+
+#### Slice 2.6: database driver security update
+
+| Package | Before | After | Fixes |
+|---|---|---|---|
+| `mongodb` | 6.20.0 | 7.9.1 | GHSA-qmhq-mh7j-xr7c (critical), GHSA-77w5-j825-v4qm (high), GHSA-c5cf-gf4q-92vj (moderate) |
+| `mongoose` | 8.24.7 | 9.13.6 | GHSA-xfcm-rmv3-crmq (high), GHSA-25v4-hrwm-qj9f and GHSA-5554-xpxf-j3jr (moderate) |
+| `semver` | 7.8.5, 6.3.1 | 7.8.6, 6.3.2 | GHSA-rfgr-cjwv-66j6 (moderate) |
+| `vite` (development only) | 8.3.5 | 8.3.8 | GHSA-p4f5-76q4-ffq7 (critical, development server) |
+| `mongodb-memory-server` (tests only) | 10.4.3 | 12.1.0 | its own copy of the old driver |
+
+**Why a major version:** GHSA-qmhq-mh7j-xr7c affects `mongodb+srv://` addresses, which the Atlas setup uses: someone able to forge DNS answers could redirect database traffic. It is fixed only from driver 7.8.0. Mongoose 8 is tied to driver 6.20, so Mongoose 9 is needed.
+
+**Were we exposed?** To the DNS problem, yes. The other driver problems need `timeoutMS` or OIDC sign-in, and the Mongoose ones need `sanitizeFilter` or `sanitizeProjection`; the portal uses none of these.
+
+**Breaking changes checked** (Mongoose 9 migration guide): no `next()` hooks, update pipelines, `background` indexes, UUID fields or numeric ids are used. The deprecated option `new: true` became `returnDocument: 'after'`, with the same result. Stricter types needed more exact type names in the code; queries did not change.
+
+**Database:** no schema, index or data change.
+
+**Old-data check:** the version on `main` filled a throwaway database, then this version opened it, then `main` opened it again. Connecting changed no document and dropped no index. Old passwords, quizzes, drafts, results and stored PDFs worked, an attempt started on the old version was submitted on the new one, and other schools were refused. Run on MongoDB 7.0.24 and 8.3.16.
+
+**Deployment:** needs Node 20.19 or newer (Render uses 22) and MongoDB 4.2 or newer (Atlas is newer). No new variables. This update alone can be rolled back freely.

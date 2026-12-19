@@ -1,5 +1,5 @@
 import type { Types } from 'mongoose';
-import type { Flashcard, ReviewItemView } from '@portal/shared';
+import type { Difficulty, Flashcard, ReviewItemView } from '@portal/shared';
 import { LEARNING } from '../../config/learning';
 import { conflict, isDuplicateKeyError, notFound } from '../../lib/errors';
 import { logger } from '../../lib/logger';
@@ -18,7 +18,7 @@ export async function todayOf(institutionId: Id) {
   return dayKey(new Date(), timezone);
 }
 
-type Snapshot = Pick<BankQuestion, 'questionHash' | 'question' | 'options' | 'correctOptionId' | 'explanation' | 'topic'> & { subjectName?: string | null; difficulty?: string | null; quizVersionId?: Id | null; qid?: string | null; bankQuestionId?: Id | null };
+type Snapshot = Pick<BankQuestion, 'questionHash' | 'question' | 'options' | 'correctOptionId' | 'explanation' | 'topic'> & { subjectName?: string | null; difficulty?: Difficulty | null; quizVersionId?: Id | null; qid?: string | null; bankQuestionId?: Id | null };
 
 const snapshotOf = (q: Snapshot) => ({
   questionHash: q.questionHash,
@@ -125,7 +125,7 @@ export async function answerReview(institutionId: Id, studentId: Id, id: Id, sel
   const updated = await ReviewItem.findOneAndUpdate(
     { _id: item._id, rev: item.rev, dueDay: { $lte: today } },
     { $set: { ...next, dueDay, lastReviewedAt: new Date() }, $inc: { rev: 1, ...(isCorrect ? {} : { lapses: 1 }) } },
-    { new: true },
+    { returnDocument: 'after' },
   ).lean();
   if (!updated) throw conflict('This review was already answered');
   return { isCorrect, correctOptionId: item.correctOptionId, explanation: item.explanation, nextDueDay: dueDay, intervalDays: next.intervalDays };

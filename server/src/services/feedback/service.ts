@@ -140,7 +140,7 @@ async function claimKey(cacheKey: string, meta: Record<string, unknown>, respect
   for (let attempt = 0; attempt < 4; attempt++) {
     const now = new Date();
     const token = crypto.randomUUID();
-    const lock = { status: 'generating', lockOwner: token, lockExpiresAt: new Date(now.getTime() + FEEDBACK_LOCK_MS) };
+    const lock = { status: 'generating' as const, lockOwner: token, lockExpiresAt: new Date(now.getTime() + FEEDBACK_LOCK_MS) };
     try {
       const doc = await FeedbackContent.create({ cacheKey, ...meta, ...lock });
       return { kind: 'owner', id: doc._id, token };
@@ -151,7 +151,7 @@ async function claimKey(cacheKey: string, meta: Record<string, unknown>, respect
     const taken = await FeedbackContent.findOneAndUpdate(
       { cacheKey, source: 'ai', $or: [{ status: 'failed', ...(respectBackoff ? { nextRetryAt: { $lte: now } } : {}) }, { status: 'generating', lockExpiresAt: { $lte: now } }] },
       { $set: lock },
-      { new: true },
+      { returnDocument: 'after' },
     ).lean();
     if (taken) return { kind: 'owner', id: taken._id, token };
     const existing = await FeedbackContent.findOne({ cacheKey }).select('status source').lean();

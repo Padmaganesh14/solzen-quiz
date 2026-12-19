@@ -46,9 +46,9 @@ const MAX_STORED_PAGES = 350;
  */
 export async function startMaterialProcessing(id: string, buf?: Buffer, selected?: number[]) {
   const claimed = await LearningMaterial.findOneAndUpdate(
-    { _id: id, status: { $in: ['uploaded', 'processing', 'needs_ocr', 'failed', ...(selected ? ['ready'] : [])] } },
+    { _id: id, status: { $in: ['uploaded', 'processing', 'needs_ocr', 'failed', ...(selected ? (['ready'] as const) : [])] } },
     { $set: { status: 'processing', stage: 'extracting', progress: { done: 0, total: 0 }, ...(selected ? { requestedPages: selected } : {}) }, $unset: { error: 1 } },
-    { new: true },
+    { returnDocument: 'after' },
   ).select('+pages');
   if (!claimed) return;
   try {

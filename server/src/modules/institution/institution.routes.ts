@@ -277,7 +277,7 @@ institutionRouter.patch(
   ah(async (req, res) => {
     const { institutionId } = tenantOf(req);
     await assertOwned(institutionId, req.body.subjectIds ?? [], req.body.teacherIds ?? []);
-    const klass = await Class.findOneAndUpdate({ _id: idParam(req), institutionId }, req.body, { new: true }).catch((e) => handleDup(e, 'class'));
+    const klass = await Class.findOneAndUpdate({ _id: idParam(req), institutionId }, req.body, { returnDocument: 'after' }).catch((e) => handleDup(e, 'class'));
     if (!klass) throw notFound('Class not found');
     await audit(req, { action: 'class.updated', targetType: 'Class', targetId: klass._id, summary: `Updated class ${klass.name}`, metadata: { fields: Object.keys(req.body) } });
     ok(res, { id: klass._id.toString() });
@@ -347,7 +347,7 @@ institutionRouter.patch(
   validate(subjectSchema.partial()),
   ah(async (req, res) => {
     const { institutionId } = tenantOf(req);
-    const s = await Subject.findOneAndUpdate({ _id: idParam(req), institutionId }, req.body, { new: true }).catch((e) => handleDup(e, 'subject'));
+    const s = await Subject.findOneAndUpdate({ _id: idParam(req), institutionId }, req.body, { returnDocument: 'after' }).catch((e) => handleDup(e, 'subject'));
     if (!s) throw notFound('Subject not found');
     await audit(req, { action: 'subject.updated', targetType: 'Subject', targetId: s._id, summary: `Updated subject ${s.name}` });
     ok(res, { id: s._id.toString() });

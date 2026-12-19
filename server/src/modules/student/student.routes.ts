@@ -1,6 +1,6 @@
 import { Router, type Request } from 'express';
 import { Types } from 'mongoose';
-import { answerSchema, checkAnswerSchema, reportFeedbackSchema, resultQuerySchema, translationQuerySchema, EXAM_SESSION_HEADER, navigateSchema, reviewMarkSchema, startAttemptSchema, violationSchema, dailyProblemAnswerSchema, flashcardGradeSchema, flashcardQuerySchema, practiceAnswerSchema, reviewAnswerSchema, startPracticeSchema, startRevisionSchema, xpHistoryQuerySchema } from '@portal/shared';
+import { type OptionId, answerSchema, checkAnswerSchema, reportFeedbackSchema, resultQuerySchema, translationQuerySchema, EXAM_SESSION_HEADER, navigateSchema, reviewMarkSchema, startAttemptSchema, violationSchema, dailyProblemAnswerSchema, flashcardGradeSchema, flashcardQuerySchema, practiceAnswerSchema, reviewAnswerSchema, startPracticeSchema, startRevisionSchema, xpHistoryQuerySchema } from '@portal/shared';
 import { badRequest, conflict, isDuplicateKeyError, notFound } from '../../lib/errors';
 import { ah, ok } from '../../lib/http';
 import { guard, tenantOf, type AuthContext } from '../../middleware/auth';
@@ -363,7 +363,7 @@ studentRouter.post(
     const klass = dp && (await Class.findOne({ _id: dp.classId, institutionId: ctx.institutionId, status: 'active' }).select('name').lean());
     const enrolled = klass && (await Enrollment.exists({ institutionId: ctx.institutionId, classId: klass._id, studentId: ctx.userId }));
     if (!dp || !klass || !enrolled) throw notFound('Problem not found');
-    const selected: string = req.body.selectedOptionId;
+    const selected: OptionId = req.body.selectedOptionId;
     let response = await DailyProblemResponse.findOne({ studentId: ctx.userId, dailyProblemId: dp._id }).lean();
     let alreadyAnswered = Boolean(response);
     if (!response) {

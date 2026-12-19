@@ -16,7 +16,7 @@
     "seed": "npm run seed -w server"
   },
   "engines": {
-    "node": ">=20.11"
+    "node": ">=20.19"
   },
   "overrides": {
     "esbuild": "^0.28.1"

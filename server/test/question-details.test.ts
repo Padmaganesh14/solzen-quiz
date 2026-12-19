@@ -14,7 +14,7 @@ describe('question details: concept, Bloom level, class band, source page', () =
     useMock();
     const teacher = await loginAs('alpha.teacher', 'teacher');
     const job = await generate(teacher, topicRequest({ classBand: '6-8' }));
-    const expected = { conceptTag: 'Linear equations basics', classBand: '6-8' };
+    const expected = { conceptTag: 'Linear equations basics', classBand: '6-8' as const };
     for (const q of job.questions as Details[]) {
       expect(q).toMatchObject(expected);
       expect(['remember', 'understand', 'apply', 'analyse']).toContain(q.bloomLevel);

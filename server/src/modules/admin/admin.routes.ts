@@ -147,7 +147,7 @@ adminRouter.patch(
   validate(updateInstitutionSchema),
   ah(async (req, res) => {
     const id = idParam(req);
-    const inst = await Institution.findByIdAndUpdate(id, req.body, { new: true });
+    const inst = await Institution.findByIdAndUpdate(id, req.body, { returnDocument: 'after' });
     if (!inst) throw notFound('Institution not found');
     const statusChanged = req.body.status !== undefined;
     await audit(req, {
@@ -300,7 +300,7 @@ adminRouter.post(
   validate(z.object({ reason: z.string().trim().min(3).max(300) })),
   ah(async (req, res) => {
     const id = idParam(req);
-    const entry = await QuizGenerationCache.findOneAndUpdate({ _id: id, status: { $ne: 'generating' } }, { status: 'invalidated', invalidatedReason: req.body.reason, reviewStatus: 'rejected' }, { new: true });
+    const entry = await QuizGenerationCache.findOneAndUpdate({ _id: id, status: { $ne: 'generating' } }, { status: 'invalidated', invalidatedReason: req.body.reason, reviewStatus: 'rejected' }, { returnDocument: 'after' });
     if (!entry) throw notFound('Cache entry not found or still generating');
     // Rejected questions must not come back through the question bank either.
     await Question.updateMany({ _id: { $in: entry.questionIds } }, { flagged: true, flaggedReason: req.body.reason });

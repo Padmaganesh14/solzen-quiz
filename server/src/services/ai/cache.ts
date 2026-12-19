@@ -54,7 +54,7 @@ export async function acquire(meta: Meta): Promise<Acquired> {
           $set: { status: 'generating', lockOwner: token, lockExpiresAt: new Date(now.getTime() + LOCK_MS), questionIds: [], error: null, model: meta.model, promptVersion: meta.promptVersion, reviewStatus: 'unreviewed', invalidatedReason: null },
           $inc: { attempts: 1 },
         },
-        { new: true },
+        { returnDocument: 'after' },
       );
       if (taken) return { kind: 'owner', entry: taken, token };
       continue; // someone else changed it first; re-read

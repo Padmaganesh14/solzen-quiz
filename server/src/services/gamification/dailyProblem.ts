@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { Types } from 'mongoose';
-import type { DailyProblemView } from '@portal/shared';
+import type { DailyProblemView, Difficulty, OptionId } from '@portal/shared';
 import { GAMIFICATION } from '../../config/gamification';
 import { badRequest, conflict, isDuplicateKeyError, notFound } from '../../lib/errors';
 import { Class, Enrollment, Subject } from '../../models/Academic';
@@ -20,7 +20,7 @@ interface Candidate {
   _id: string; // questionHash
   versionId: Id;
   subjectName: string;
-  q: { qid: string; question: string; options: Array<{ id: string; text: string }>; correctOptionId: string; explanation: string; topic: string; difficulty: string };
+  q: { qid: string; question: string; options: Array<{ id: OptionId; text: string }>; correctOptionId: OptionId; explanation: string; topic: string; difficulty: Difficulty };
 }
 
 async function classSubjects(institutionId: Id, klass: ClassLike) {
@@ -113,7 +113,7 @@ export async function overrideDailyProblem(institutionId: Id, klass: ClassLike, 
     ...snapshot({ _id: q.questionHash, versionId: version._id, subjectName: version.subjectName, q: q as Candidate['q'] }),
   };
   const update = () =>
-    DailyProblem.findOneAndUpdate({ institutionId, classId: klass._id, day }, { $set: fields, $setOnInsert: { institutionId, classId: klass._id, day } }, { upsert: true, new: true }).lean();
+    DailyProblem.findOneAndUpdate({ institutionId, classId: klass._id, day }, { $set: fields, $setOnInsert: { institutionId, classId: klass._id, day } }, { upsert: true, returnDocument: 'after' }).lean();
   try {
     return (await update()) as DailyProblemDoc;
   } catch (err) {

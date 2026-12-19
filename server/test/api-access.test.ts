@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import request from 'supertest';
+import type { Types } from 'mongoose';
 import { LearningMaterial, User } from '../src/models';
 import { app, client, loginAs, seedWorld } from './helpers';
 import { drainJobs } from '../src/services/ai/generation';
@@ -7,7 +8,7 @@ import { generate, topicRequest, useMock } from './quiz-helpers';
 
 /** Endpoints that failed in the browser: notifications, teacher lookups/materials, AI generation. */
 
-async function material(teacherId: unknown, institutionId: unknown, title = 'Fractions notes') {
+async function material(teacherId: Types.ObjectId, institutionId: Types.ObjectId, title = 'Fractions notes') {
   return LearningMaterial.create({
     institutionId,
     teacherId,

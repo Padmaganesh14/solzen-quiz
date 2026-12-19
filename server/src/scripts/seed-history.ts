@@ -94,16 +94,16 @@ export async function seedHistory(
   /** Shifts the deterministic score patterns so each institution's demo data differs. */
   variant = 0,
 ) {
-  const ids = ['A', 'B', 'C', 'D'];
+  const ids = ['A', 'B', 'C', 'D'] as const;
   const day = 86400_000;
   const now = Date.now();
   for (const [qi, h] of HISTORY.entries()) {
     const questions = h.questions.map((d, i) => {
       const options = d.opts.map((text, j) => ({ id: ids[j], text, ...(d.tags?.[j] ? { misconceptionTag: d.tags[j]! } : {}) }));
-      return { qid: `h${qi}q${i + 1}`, questionHash: questionHash({ question: d.q, options }), question: d.q, options, correctOptionId: ids[d.c], explanation: d.e, topic: d.topic, difficulty: 'Medium', marks: 1 };
+      return { qid: `h${qi}q${i + 1}`, questionHash: questionHash({ question: d.q, options }), question: d.q, options, correctOptionId: ids[d.c], explanation: d.e, topic: d.topic, difficulty: 'Medium' as const, marks: 1 };
     });
     const teacherId = teachers[h.subject];
-    const settings = { title: h.title, subjectId: subjects[h.subject], subjectName: h.subjectName, language: 'English', difficulty: 'Medium', marksPerQuestion: 1, negativeMarking: 0, durationMinutes: 15, maxAttempts: 1, immediateFeedback: false, showCorrectAnswers: true, displayMode: 'one' };
+    const settings = { title: h.title, subjectId: subjects[h.subject], subjectName: h.subjectName, language: 'English', difficulty: 'Medium' as const, marksPerQuestion: 1, negativeMarking: 0, durationMinutes: 15, maxAttempts: 1, immediateFeedback: false, showCorrectAnswers: true, displayMode: 'one' as const };
     const quiz = await Quiz.create({ institutionId, teacherId, ...settings, questions, status: 'published', hasUnpublishedChanges: false, latestVersion: 1, source: { method: 'topic', summary: h.title } });
     const version = await QuizVersion.create({ institutionId, quizId: quiz._id, teacherId, version: 1, ...settings, questions, totalMarks: questions.length });
     quiz.latestVersionId = version._id;

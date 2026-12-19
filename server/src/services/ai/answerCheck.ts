@@ -76,7 +76,7 @@ export function queueAnswerChecks(subject: string, questions: CheckableQuestion[
 
 async function claim(key: string, token: string) {
   const now = new Date();
-  const lock = { status: 'checking', lockOwner: token, lockExpiresAt: new Date(now.getTime() + LOCK_MS) };
+  const lock = { status: 'checking' as const, lockOwner: token, lockExpiresAt: new Date(now.getTime() + LOCK_MS) };
   try {
     await AnswerCheck.create({ key, ...lock });
     return true;

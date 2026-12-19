@@ -14,7 +14,7 @@ async function world() {
   const iid = w.a.inst._id;
   // A teacher who, like a freshly created account, is not yet in any class.
   const vignesh = await User.create({ role: 'teacher', institutionId: iid, fullName: 'Vignesh', username: 'vignesh', passwordHash });
-  const [p1, p2, p3] = await User.create([1, 2, 3].map((n) => ({ role: 'student', institutionId: iid, fullName: `Pupil ${n}`, username: `pupil${n}`, passwordHash })));
+  const [p1, p2, p3] = await User.create([1, 2, 3].map((n) => ({ role: 'student' as const, institutionId: iid, fullName: `Pupil ${n}`, username: `pupil${n}`, passwordHash })));
   const suspended = await User.create({ role: 'student', institutionId: iid, fullName: 'Away', username: 'pupil.away', passwordHash, status: 'suspended' });
   return { w, vignesh, pupils: [p1, p2, p3], suspended };
 }

@@ -70,7 +70,7 @@ async function withoutUnapproved(s: PracticeSessionDoc | null): Promise<Practice
     // Guarded by the progress seen, so an answer saved meanwhile is never lost.
     { _id: s._id, status: 'in_progress', items: { $size: s.items.length }, correctCount: s.correctCount, [`items.${answered}.answeredAt`]: null },
     { $set: { items: keep, targetCount: keep.length, ...(finished ? { status: 'completed', completedAt: new Date() } : {}) } },
-    { new: true },
+    { returnDocument: 'after' },
   ).lean();
   return (updated ?? (await PracticeSession.findById(s._id).lean())) as PracticeSessionDoc | null;
 }
@@ -212,7 +212,7 @@ export async function answerPractice(institutionId: Id, studentId: Id, sessionId
   const answered = (await PracticeSession.findOneAndUpdate(
     { _id: session._id, status: 'in_progress', [`items.${index}.answeredAt`]: null },
     { $set: { [`items.${index}.selectedOptionId`]: selectedOptionId, [`items.${index}.isCorrect`]: isCorrect, [`items.${index}.answeredAt`]: new Date() }, $inc: { correctCount: isCorrect ? 1 : 0 } },
-    { new: true },
+    { returnDocument: 'after' },
   ).lean()) as PracticeSessionDoc | null;
   if (!answered) throw conflict('This question has already been answered');
 
@@ -229,16 +229,16 @@ export async function answerPractice(institutionId: Id, studentId: Id, sessionId
     const next = pickNext(pool, new Set(answered.items.map((i) => i.questionHash)), map, difficulty, `${answered._id}:${index + 1}`);
     if (next) {
       // Guarded by the item count, so a retried request can't push twice.
-      current = ((await PracticeSession.findOneAndUpdate({ _id: answered._id, items: { $size: index + 1 } }, { $push: { items: itemOf(next) }, $set: { currentDifficulty: difficulty } }, { new: true }).lean()) ?? answered) as PracticeSessionDoc;
+      current = ((await PracticeSession.findOneAndUpdate({ _id: answered._id, items: { $size: index + 1 } }, { $push: { items: itemOf(next) }, $set: { currentDifficulty: difficulty } }, { returnDocument: 'after' }).lean()) ?? answered) as PracticeSessionDoc;
     } else {
-      current = ((await PracticeSession.findOneAndUpdate({ _id: answered._id }, { $set: { targetCount: done } }, { new: true }).lean()) ?? answered) as PracticeSessionDoc;
+      current = ((await PracticeSession.findOneAndUpdate({ _id: answered._id }, { $set: { targetCount: done } }, { returnDocument: 'after' }).lean()) ?? answered) as PracticeSessionDoc;
     }
   }
 
   let rewards = null;
   const allDone = current.items.filter((i) => i.answeredAt).length >= current.targetCount;
   if (allDone) {
-    const completed = await PracticeSession.findOneAndUpdate({ _id: current._id, status: 'in_progress' }, { $set: { status: 'completed', completedAt: new Date() } }, { new: true }).lean();
+    const completed = await PracticeSession.findOneAndUpdate({ _id: current._id, status: 'in_progress' }, { $set: { status: 'completed', completedAt: new Date() } }, { returnDocument: 'after' }).lean();
     if (completed) current = completed as PracticeSessionDoc;
     rewards = await onPracticeCompleted(current); // idempotent: a retry returns the stored rewards
   }

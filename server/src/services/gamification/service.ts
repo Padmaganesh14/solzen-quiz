@@ -191,7 +191,7 @@ async function processSource(src: Source): Promise<Rewards | null> {
     rewards = null;
     levelUp = undefined;
     // Write first: serialises concurrent awards for this student.
-    const stats = await StudentStats.findOneAndUpdate({ studentId: src.studentId }, { $inc: { rev: 1 } }, { new: true, session }).lean();
+    const stats = await StudentStats.findOneAndUpdate({ studentId: src.studentId }, { $inc: { rev: 1 } }, { returnDocument: 'after', session }).lean();
     if (!stats) throw new Error('StudentStats row missing');
     const already = await GamificationActivity.findOne(key).session(session).lean();
     if (already) {

@@ -378,7 +378,7 @@ teacherRouter.get(
   '/quizzes',
   ah(async (req, res) => {
     const ctx = tenantOf(req);
-    const status = typeof req.query.status === 'string' && ['draft', 'published', 'archived'].includes(req.query.status) ? req.query.status : undefined;
+    const status = (['draft', 'published', 'archived'] as const).find((s) => s === req.query.status);
     const quizzes = await Quiz.find({ institutionId: ctx.institutionId, teacherId: ctx.userId, ...(status ? { status } : { status: { $ne: 'archived' } }) })
       .select('-questions.explanation -questions.options')
       .sort({ updatedAt: -1 })
@@ -411,6 +411,8 @@ teacherRouter.post(
       institutionId: ctx.institutionId,
       teacherId: ctx.userId,
       ...settings,
+      // null (no pass mark) is stored as it is; the model's type only knows the default.
+      passingPercentage: settings.passingPercentage as number,
       subjectId: await resolveSubject(ctx.institutionId, settings.subjectId),
       questions: buildQuizQuestions(questions ?? []),
       status: 'draft',
@@ -733,7 +735,7 @@ teacherRouter.post(
   '/assignments/:id/close',
   ah(async (req, res) => {
     const ctx = tenantOf(req);
-    const a = await QuizAssignment.findOneAndUpdate({ _id: idParam(req), institutionId: ctx.institutionId, teacherId: ctx.userId, closedAt: null }, { closedAt: new Date() }, { new: true });
+    const a = await QuizAssignment.findOneAndUpdate({ _id: idParam(req), institutionId: ctx.institutionId, teacherId: ctx.userId, closedAt: null }, { closedAt: new Date() }, { returnDocument: 'after' });
     if (!a) throw notFound('Assignment not found or already closed');
     await audit(req, { action: 'quiz.assignment_closed', targetType: 'QuizAssignment', targetId: a._id, summary: `Closed assignment ${a.title}` });
     ok(res, { success: true });

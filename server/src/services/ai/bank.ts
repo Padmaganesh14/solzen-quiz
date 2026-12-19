@@ -51,7 +51,7 @@ export async function backfillApprovals() {
  */
 export async function approvedFor(request: GenerationRequest, plan: ReturnType<typeof planCells>, institutionId: Id, useShared: boolean): Promise<QuestionDoc[]> {
   if (request.source.method === 'pdf' || request.instructions) return [];
-  const own = { scope: 'institution', institutionId };
+  const own = { scope: 'institution' as const, institutionId };
   const out = new Map<string, QuestionDoc>();
   for (const t of plan) {
     const found = await Question.find({

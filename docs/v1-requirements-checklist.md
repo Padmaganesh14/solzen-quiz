@@ -123,7 +123,7 @@ Last updated: Phase 2, slices 2.3a-2.3d and 2.4 (2026-12-19).
 | Next.js PWA | Not started | Decision pending (roadmap) |
 | NestJS | Not started | Roadmap |
 | PostgreSQL 16 + pgvector, RLS on school_id | Not started | Migration plan in roadmap; tenant isolation enforced in application code today (`tenancy.test.ts`) |
-| Redis + BullMQ | Not started | Phase 2 |
+| Redis + BullMQ | Deferred by decision (2026-12-19) | MongoDB locks are kept; conditions for Redis in the roadmap, slice 2.5 |
 | S3-compatible storage | Partial | Driver exists; production uses GridFS |
 | pdf.js + Tesseract (English and Tamil) | **Done** | `materials-documents.test.ts` "reads Tamil" |
 | OpenAI behind AIProvider, called only by a background worker | Partial | Provider interface exists (OpenAI, Gemini, mock); production uses Gemini; calls run in the API process |
