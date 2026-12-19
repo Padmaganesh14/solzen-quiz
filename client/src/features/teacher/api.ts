@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import type { Difficulty, NavigationPolicy, RecoveryPolicy, ViolationPolicy, QuestionDetails } from '@portal/shared';
+import type { Difficulty, NavigationPolicy, RecoveryPolicy, ViolationPolicy, QuestionDetails, QuizDifficulty } from '@portal/shared';
 import { api } from '@/lib/api';
 
 export interface TeacherLookups {
@@ -29,13 +29,14 @@ export interface QuizSettingsValues {
   subjectId?: string;
   subjectName: string;
   language: string;
-  difficulty: Difficulty;
+  difficulty: QuizDifficulty;
   marksPerQuestion: number;
   negativeMarking: number;
   durationMinutes: number | null;
   maxAttempts: number;
   immediateFeedback: boolean;
   showCorrectAnswers: boolean;
+  shuffleQuestions: boolean;
   displayMode: 'one' | 'list';
   /* Examination mode */
   passingPercentage: number | null;

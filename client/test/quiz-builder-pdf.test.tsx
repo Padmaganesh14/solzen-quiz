@@ -87,7 +87,7 @@ describe('Quiz builder: PDF generation', () => {
     expect(screen.getByText('1 approved, from the question bank')).toBeTruthy();
     expect(screen.queryByText('Newly generated')).toBeNull();
     const gen = calls.find((c) => c.path === '/api/ai/quizzes/generate')!;
-    expect(gen.body).toMatchObject({ subject: 'Biology', source: { method: 'pdf', materialId: 'm1', pages: [2] }, classBand: '9-10' });
+    expect(gen.body).toMatchObject({ subject: 'Biology', source: { method: 'pdf', materialId: 'm1', pages: [2] }, classBand: '9-10', difficulty: 'Mixed', questionCount: 10 });
     // The API key never reaches the browser: no request or response carries it.
     expect(JSON.stringify(calls)).not.toMatch(/api[_-]?key/i);
   });

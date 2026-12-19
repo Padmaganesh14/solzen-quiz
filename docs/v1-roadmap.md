@@ -180,7 +180,7 @@ Built in slices; each is tested and documented before the next.
 | 2.2b | Photos, DOCX, pasted text, Tamil OCR | Done |
 | 2.3a | Question details: concept, Bloom level, class band, source page | Done |
 | 2.3b | Approved questions from the question bank used first, AI only for the shortfall | Done |
-| 2.3c | Defaults (30/50/20 difficulty mix, shuffled order); settings lock when the first student starts | Not started |
+| 2.3c | Defaults (30/50/20 difficulty mix, shuffled order); settings lock when the first student starts | Done |
 | 2.3d | True/false and numeric questions | Not started |
 | 2.4 | Teacher review of held feedback; teacher edits kept per school (decided 2026-12-19); reports (3 hide an explanation) | Done (before 2.3) |
 | 2.5 | Redis locks and a separate BullMQ worker | Needs a Redis service |
@@ -274,6 +274,20 @@ Built in slices; each is tested and documented before the next.
 **Deployment:** no new packages, services or variables. Questions published before this release count as approved only after running, once and optionally, `node dist/scripts/backfill-question-bank.js` on the server. It only adds the approval and can be repeated safely. It has not been run on production.
 
 **Known limitations:** topics are matched by name, not by meaning. The same request gives the same questions, so a second quiz on a topic repeats them until the teacher regenerates or removes some. Questions a teacher wrote or edited are not added to the bank.
+
+#### Slice 2.3c: defaults (§3)
+
+- **Mixed difficulty** is the default for new quizzes: 30% easy, 50% medium, 20% hard (10 questions: 3, 5 and 2). Each question keeps its own difficulty. Bank questions count towards the mix. Teachers can still choose one difficulty.
+- **Shuffled order** is on by default for new quizzes. Each attempt has its own question order, which stays the same through reloads, forward-only navigation and the result page. The options of a question are not shuffled, because the feedback names them by letter.
+- **Settings lock:** no change was needed. Students always keep the published version they were assigned; later changes become a new version for new assignments.
+
+**Database** (additive): `shuffleQuestions` on `quizzes` and `quizversions` (off when missing); `difficulty` of a quiz may be `Mixed`.
+
+**API** (backward compatible): `difficulty: "Mixed"` in generation requests and quiz settings; `shuffleQuestions` in quiz settings, off when not sent.
+
+**Deployment:** no new packages, services or variables. Deploy the server before the client: an older server refuses `Mixed`. Once Mixed quizzes exist, do not roll the server back to an earlier version, because it cannot save changes to them. Existing quizzes keep their difficulty and order.
+
+**Known limitations:** the AI labels each question's difficulty itself, so the real mix can differ from the request; teachers see and can change it. The 30/50/20 split is fixed in the code until the super-admin settings of Phase 6.
 
 #### Slice 2.4: teacher review, school versions, reports (§5, §8)
 

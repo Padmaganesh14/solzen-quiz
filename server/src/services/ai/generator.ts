@@ -2,7 +2,7 @@ import OpenAI from 'openai';
 import { ApiError, GoogleGenAI } from '@google/genai';
 import { zodTextFormat } from 'openai/helpers/zod';
 import { z } from 'zod';
-import { BLOOM_LEVELS, OPTION_IDS, type ClassBand, type Difficulty } from '@portal/shared';
+import { BLOOM_LEVELS, DIFFICULTIES, OPTION_IDS, type ClassBand, type DifficultyMix, type QuizDifficulty } from '@portal/shared';
 import { env, isProd } from '../../config/env';
 import { AppError, serviceUnavailable } from '../../lib/errors';
 import { logger } from '../../lib/logger';
@@ -14,7 +14,9 @@ import { buildFeedbackPrompt, feedbackOutputSchema, type FeedbackOutput, type Fe
 export interface GenerateParams {
   subject: string;
   language: string;
-  difficulty: Difficulty;
+  difficulty: QuizDifficulty;
+  /** Questions per difficulty, when `difficulty` is Mixed. */
+  mix?: DifficultyMix;
   optionCount: number;
   topics: TopicPlan[];
   /** Total questions; used when there is no topic plan (PDF source). */
@@ -99,6 +101,7 @@ const outputQuestion = z.object({
   correctOptionId: z.enum(OPTION_IDS),
   explanation: z.string(),
   topic: z.string(),
+  difficulty: z.enum(DIFFICULTIES),
   conceptTag: z.string(),
   bloomLevel: z.enum(BLOOM_LEVELS),
   sourcePage: z.number().int(),
@@ -106,7 +109,7 @@ const outputQuestion = z.object({
 const outputSchema = z.object({ questions: z.array(outputQuestion) });
 /** For reading Gemini's reply, which is not strictly checked: a bad detail must not fail the whole set. */
 const tolerantOutputSchema = z.object({
-  questions: z.array(outputQuestion.extend({ conceptTag: z.string().optional().catch(undefined), bloomLevel: z.enum(BLOOM_LEVELS).optional().catch(undefined), sourcePage: z.number().optional().catch(undefined) })),
+  questions: z.array(outputQuestion.extend({ difficulty: z.enum(DIFFICULTIES).optional().catch(undefined), conceptTag: z.string().optional().catch(undefined), bloomLevel: z.enum(BLOOM_LEVELS).optional().catch(undefined), sourcePage: z.number().optional().catch(undefined) })),
 });
 
 export function buildPrompt(p: GenerateParams) {
@@ -121,7 +124,8 @@ export function buildPrompt(p: GenerateParams) {
     '- Distractors must be plausible but unambiguously wrong; never use "all of the above" or "none of the above".',
     '- Do not repeat or trivially rephrase a question.',
     '- The explanation (2-4 sentences) teaches the concept: why the correct option is right and the key misconception behind the distractors.',
-    `- Difficulty: ${p.difficulty}. Write everything in ${p.language}.`,
+    p.mix ? `- Difficulty: write ${DIFFICULTIES.map((d) => `${p.mix![d]} ${d}`).join(', ')}, spread over the topics. Set "difficulty" on each question to match.` : `- Difficulty: ${p.difficulty}. Set "difficulty" to it on every question.`,
+    `- Write everything in ${p.language}.`,
     p.classBand ? `- Write for Class ${p.classBand} students in India: wording, numbers and depth must suit that class.` : '',
     '- Set "conceptTag" to the one concept the question tests, in 1-5 words, e.g. "area of a rectangle".',
     '- Set "bloomLevel" to the thinking the question needs: remember (recall a fact), understand (explain or recognise an idea), apply (use a method in a new case) or analyse (compare, break down or find an error).',
@@ -435,13 +439,15 @@ export class MockGenerator implements QuizGenerator {
     const plan = p.topics.length ? p.topics : [{ name: p.subject, count: p.count }];
     const seed = (p.avoid?.length ?? 0) + (p.sourceText?.length ?? 0) % 97;
     const questions: RawQuestion[] = [];
+    const levels = p.mix ? DIFFICULTIES.flatMap((d) => Array<string>(p.mix![d]).fill(d)) : [];
     for (const t of plan) {
       for (let i = 0; i < t.count; i++) {
         const k = questions.length + 1 + seed;
         const ids = OPTION_IDS.slice(0, p.optionCount);
         const correct = ids[k % ids.length];
+        const difficulty = levels[questions.length] ?? p.difficulty;
         questions.push({
-          question: `[Demo] ${p.difficulty} question ${k} on ${t.name}: which statement is accurate?`,
+          question: `[Demo] ${difficulty} question ${k} on ${t.name}: which statement is accurate?`,
           options: ids.map((id, j) => ({
             id,
             text: id === correct ? `Accurate statement about ${t.name} (${k})` : `Common misconception ${j + 1} about ${t.name} (${k})`,
@@ -450,6 +456,7 @@ export class MockGenerator implements QuizGenerator {
           correctOptionId: correct,
           explanation: `This is a demo explanation. The accurate statement reflects the core idea of ${t.name}; the other options describe frequent misconceptions.`,
           topic: t.name,
+          difficulty,
           conceptTag: `${t.name} basics`,
           bloomLevel: BLOOM_LEVELS[k % BLOOM_LEVELS.length],
           sourcePage: Number(/\[Page (\d+)\]/.exec(p.sourceText ?? '')?.[1] ?? 0),

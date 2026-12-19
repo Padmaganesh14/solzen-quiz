@@ -1,5 +1,5 @@
 import type { Types } from 'mongoose';
-import type { GenerationRequest } from '@portal/shared';
+import { DIFFICULTIES, type Difficulty, type DifficultyMix, type GenerationRequest } from '@portal/shared';
 import { canonicalJson, sha256 } from '../../lib/crypto';
 
 /** Bump when the prompt or output post-processing changes in a way that affects questions. */
@@ -52,6 +52,26 @@ export function planTopics(source: GenerationRequest['source'], total: number): 
   return topics.map((t, i) => ({ name: t.name.trim(), count: counts[i] })).filter((t) => t.count > 0);
 }
 
+/** The plan per topic and difficulty. A mix is dealt out over the topics, so that no topic gets all the hard questions. */
+export function planCells(topics: TopicPlan[], difficulty: GenerationRequest['difficulty'], mix?: DifficultyMix): Array<TopicPlan & { difficulty: Difficulty }> {
+  if (difficulty !== 'Mixed') return topics.map((t) => ({ ...t, difficulty }));
+  const left = { Easy: 0, Medium: 0, Hard: 0, ...mix };
+  const cells = new Map<string, TopicPlan & { difficulty: Difficulty }>();
+  const rounds = Math.max(0, ...topics.map((t) => t.count));
+  for (let round = 0; round < rounds; round++) {
+    for (const t of topics) {
+      if (round >= t.count) continue;
+      const d = [...DIFFICULTIES].sort((a, b) => left[b] - left[a])[0];
+      left[d]--;
+      const key = `${t.name}|${d}`;
+      const cell = cells.get(key) ?? { name: t.name, count: 0, difficulty: d };
+      cell.count++;
+      cells.set(key, cell);
+    }
+  }
+  return [...cells.values()];
+}
+
 /**
  * Picks source text within the budget. Large selections are sampled in evenly spaced
  * windows across the document rather than truncated, so later chapters are represented.
@@ -100,6 +120,8 @@ export function buildCacheKey(input: {
   model: string;
   temperature: number | null;
   cacheVersion: number;
+  /** Questions wanted per difficulty, for a mixed request. */
+  mix?: DifficultyMix;
   /** Hashes of questions the set must not contain, because the request already has them. */
   exclude?: string[];
 }) {
@@ -115,6 +137,7 @@ export function buildCacheKey(input: {
       subject: normText(r.subject),
       language: normText(r.language),
       difficulty: r.difficulty,
+      mix: input.mix,
       questionType: r.questionType,
       optionCount: r.optionCount,
       questionCount: r.questionCount,

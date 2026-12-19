@@ -1,5 +1,5 @@
 import { Schema, model, type InferSchemaType, type Types } from 'mongoose';
-import { BLOOM_LEVELS, CLASS_BANDS, CONFIDENCE_LEVELS, CONTENT_LANGUAGES, DIFFICULTIES, FEEDBACK_CASES, NAVIGATION_POLICIES, OPTION_IDS, RECOVERY_POLICIES, SUBMISSION_REASONS, TIP_TYPES, VIOLATION_POLICIES, VIOLATION_TYPES } from '@portal/shared';
+import { BLOOM_LEVELS, CLASS_BANDS, CONFIDENCE_LEVELS, CONTENT_LANGUAGES, DIFFICULTIES, FEEDBACK_CASES, NAVIGATION_POLICIES, OPTION_IDS, QUIZ_DIFFICULTIES, RECOVERY_POLICIES, SUBMISSION_REASONS, TIP_TYPES, VIOLATION_POLICIES, VIOLATION_TYPES } from '@portal/shared';
 
 // `misconceptionTag` labels what a wrong option represents. Students see only the one behind their own wrong answer, as interim feedback after submitting.
 const optionSchema = new Schema({ id: { type: String, enum: OPTION_IDS, required: true }, text: { type: String, required: true }, misconceptionTag: { type: String, maxlength: 80 } }, { _id: false });
@@ -30,7 +30,7 @@ export const quizQuestionSchema = new Schema(
 
 const settingsFields = {
   language: { type: String, default: 'English' },
-  difficulty: { type: String, enum: DIFFICULTIES, default: 'Medium' },
+  difficulty: { type: String, enum: QUIZ_DIFFICULTIES, default: 'Medium' },
   marksPerQuestion: { type: Number, default: 1 },
   negativeMarking: { type: Number, default: 0 },
   durationMinutes: { type: Number, default: null },
@@ -38,6 +38,7 @@ const settingsFields = {
   immediateFeedback: { type: Boolean, default: false },
   showCorrectAnswers: { type: Boolean, default: true },
   displayMode: { type: String, enum: ['one', 'list'], default: 'one' },
+  shuffleQuestions: { type: Boolean, default: false },
   // Examination mode. Versions published before these existed read as undefined: callers fall back
   // to the unrestricted defaults (see examPolicyOf in services/exam).
   passingPercentage: { type: Number, default: 40 },

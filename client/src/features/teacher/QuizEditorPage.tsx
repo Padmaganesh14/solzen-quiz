@@ -104,8 +104,8 @@ export function QuizEditorPage() {
 
   useEffect(() => {
     if (!quiz) return;
-    const { title, subjectId, subjectName, language, difficulty, marksPerQuestion, negativeMarking, durationMinutes, maxAttempts, immediateFeedback, showCorrectAnswers, displayMode, passingPercentage, navigationPolicy, requireFullscreen, violationPolicy, violationLimit, recoveryPolicy } = quiz;
-    form.reset({ title, subjectId, subjectName, language, difficulty, marksPerQuestion, negativeMarking, durationMinutes, maxAttempts, immediateFeedback, showCorrectAnswers, displayMode, passingPercentage, navigationPolicy, requireFullscreen, violationPolicy, violationLimit, recoveryPolicy });
+    const { title, subjectId, subjectName, language, difficulty, marksPerQuestion, negativeMarking, durationMinutes, maxAttempts, immediateFeedback, showCorrectAnswers, displayMode, shuffleQuestions, passingPercentage, navigationPolicy, requireFullscreen, violationPolicy, violationLimit, recoveryPolicy } = quiz;
+    form.reset({ title, subjectId, subjectName, language, difficulty, marksPerQuestion, negativeMarking, durationMinutes, maxAttempts, immediateFeedback, showCorrectAnswers, displayMode, shuffleQuestions, passingPercentage, navigationPolicy, requireFullscreen, violationPolicy, violationLimit, recoveryPolicy });
     setQuestions(quiz.questions);
     setDirtyQuestions(false);
   }, [quiz, form]);

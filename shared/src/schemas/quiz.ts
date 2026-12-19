@@ -6,6 +6,23 @@ export const DIFFICULTIES = ['Easy', 'Medium', 'Hard'] as const;
 export const difficultySchema = z.enum(DIFFICULTIES);
 export type Difficulty = z.infer<typeof difficultySchema>;
 
+/** A whole quiz can also be Mixed: 30% easy, 50% medium, 20% hard (requirements v1.0, Section 3). Each question still has one difficulty. */
+export const QUIZ_DIFFICULTIES = [...DIFFICULTIES, 'Mixed'] as const;
+export const quizDifficultySchema = z.enum(QUIZ_DIFFICULTIES);
+export type QuizDifficulty = z.infer<typeof quizDifficultySchema>;
+export type DifficultyMix = Record<Difficulty, number>;
+export const DIFFICULTY_MIX: DifficultyMix = { Easy: 0.3, Medium: 0.5, Hard: 0.2 };
+
+/** Splits a number of questions by the default mix. Rounding favours the largest remainder, then Medium. */
+export function mixCounts(total: number): DifficultyMix {
+  const order: Difficulty[] = ['Medium', 'Easy', 'Hard'];
+  const raw = (d: Difficulty) => Math.round(DIFFICULTY_MIX[d] * total * 1e6) / 1e6;
+  const out: DifficultyMix = { Easy: Math.floor(raw('Easy')), Medium: Math.floor(raw('Medium')), Hard: Math.floor(raw('Hard')) };
+  let left = total - out.Easy - out.Medium - out.Hard;
+  for (const d of [...order].sort((a, b) => (raw(b) % 1) - (raw(a) % 1) || order.indexOf(a) - order.indexOf(b))) if (left-- > 0) out[d]++;
+  return out;
+}
+
 export const OPTION_IDS = ['A', 'B', 'C', 'D', 'E', 'F'] as const;
 
 /**
@@ -164,7 +181,7 @@ export const generationRequestSchema = z.object({
   subject: z.string({ error: SUBJECT_REQUIRED }).trim().min(1, SUBJECT_REQUIRED).max(80, 'Subject must be 80 characters or fewer'),
   source: generationSourceSchema,
   questionCount: z.number().int().min(1).max(50),
-  difficulty: difficultySchema,
+  difficulty: quizDifficultySchema,
   questionType: z.literal('mcq_single').default('mcq_single'),
   optionCount: z.number().int().min(3).max(6).default(4),
   language: z.string().trim().min(2).max(40).default('English'),
@@ -222,7 +239,7 @@ export const quizSettingsSchema = z
     subjectId: objectIdSchema.optional(),
     subjectName: z.string({ error: SUBJECT_REQUIRED }).trim().min(1, SUBJECT_REQUIRED).max(80, 'Subject must be 80 characters or fewer'),
     language: z.string().trim().min(2, 'Enter a language, e.g. English').max(40, 'Language must be 40 characters or fewer').default('English'),
-    difficulty: difficultySchema.default('Medium'),
+    difficulty: quizDifficultySchema.default('Medium'),
     marksPerQuestion: z.number({ error: 'Enter the marks per question' }).min(0.25, 'Marks per question must be at least 0.25').max(100, 'Marks per question can be at most 100').default(1),
     negativeMarking: z.number({ error: 'Enter negative marking (0 for none)' }).min(0, 'Negative marking cannot be below 0').max(100, 'Negative marking can be at most 100').default(0),
     durationMinutes: z.number({ error: 'Enter a time limit in minutes' }).int('Use whole minutes').min(1, 'Time limit must be at least 1 minute').max(600, 'Time limit can be at most 600 minutes').nullable().default(null),
@@ -230,6 +247,8 @@ export const quizSettingsSchema = z
     immediateFeedback: z.boolean().default(false),
     showCorrectAnswers: z.boolean().default(true),
     displayMode: z.enum(['one', 'list']).default('one'),
+    /** Every attempt gets the questions in its own order. Off when not sent, so quizzes made before this setting keep their order. */
+    shuffleQuestions: z.boolean().default(false),
     ...examSettingsShape,
   })
   .refine((s) => s.negativeMarking <= s.marksPerQuestion, {

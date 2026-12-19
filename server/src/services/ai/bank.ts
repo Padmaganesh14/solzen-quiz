@@ -2,7 +2,7 @@ import type { Types } from 'mongoose';
 import type { GenerationRequest } from '@portal/shared';
 import { Question, type QuestionDoc } from '../../models/AI';
 import { QuizVersion } from '../../models/Quiz';
-import { normText, type TopicPlan } from './normalize';
+import { normText, type planCells } from './normalize';
 
 /*
  * Question bank first (requirements v1.0, Section 3): approved questions are used before the AI
@@ -45,17 +45,17 @@ export async function backfillApprovals() {
 }
 
 /**
- * Approved questions that fit a request, up to the number planned per topic. Always the same ones,
+ * Approved questions that fit a request, up to the number planned per topic and difficulty. Always the same ones,
  * oldest approval first, so identical requests stay identical. Requests based on a file or with
  * instructions need questions written for them, so they get none.
  */
-export async function approvedFor(request: GenerationRequest, topics: TopicPlan[], institutionId: Id, useShared: boolean): Promise<QuestionDoc[]> {
+export async function approvedFor(request: GenerationRequest, plan: ReturnType<typeof planCells>, institutionId: Id, useShared: boolean): Promise<QuestionDoc[]> {
   if (request.source.method === 'pdf' || request.instructions) return [];
   const own = { scope: 'institution', institutionId };
   const out = new Map<string, QuestionDoc>();
-  for (const t of topics) {
+  for (const t of plan) {
     const found = await Question.find({
-      approvedKey: bankKey({ subject: request.subject, language: request.language, difficulty: request.difficulty, topic: t.name }),
+      approvedKey: bankKey({ subject: request.subject, language: request.language, difficulty: t.difficulty, topic: t.name }),
       flagged: { $ne: true },
       options: { $size: request.optionCount },
       ...(request.classBand ? { classBand: request.classBand } : {}),

@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { Types } from 'mongoose';
-import { BLOOM_LEVELS, MAX_QUIZ_PAGES, normalizeMisconceptionTag, OPTION_IDS, questionDetails, questionSchema, type ClassBand, type Difficulty, type GenerationRequest, type QuestionInput } from '@portal/shared';
+import { BLOOM_LEVELS, DIFFICULTIES, MAX_QUIZ_PAGES, mixCounts, normalizeMisconceptionTag, OPTION_IDS, questionDetails, questionSchema, type ClassBand, type Difficulty, type DifficultyMix, type GenerationRequest, type QuestionInput } from '@portal/shared';
 import { AppError, badRequest, isDuplicateKeyError, notFound, serviceUnavailable, tooMany } from '../../lib/errors';
 import { logger } from '../../lib/logger';
 import { AIUsageLog, GenerationJob, LearningMaterial, Question, QuizGenerationCache, type QuestionDoc } from '../../models/AI';
@@ -9,7 +9,7 @@ import { estimateCost, getSettings } from '../settings';
 import { approvedFor } from './bank';
 import { acquire, complete, fail, heartbeat, waitForEntry } from './cache';
 import { generator, notConfiguredMessage, type GenerateParams, type RawQuestion } from './generator';
-import { buildCacheKey, normText, planTopics, PROMPT_VERSION, questionHash, selectSourceText, type TopicPlan } from './normalize';
+import { buildCacheKey, normText, planCells, planTopics, PROMPT_VERSION, questionHash, selectSourceText, type TopicPlan } from './normalize';
 
 type Id = Types.ObjectId;
 export interface Actor {
@@ -28,7 +28,7 @@ export interface ValidQuestion extends QuestionInput {
  * the requested number of distinct options, exactly one existing correct id, a meaningful
  * explanation, and no duplicates (by normalized hash) within the set or against `existing`.
  */
-export function validateQuestions(raw: RawQuestion[], opts: { optionCount: number; difficulty: Difficulty; topics: string[]; existing?: Set<string>; classBand?: ClassBand; pages?: number[] }) {
+export function validateQuestions(raw: RawQuestion[], opts: { optionCount: number; difficulty: GenerationRequest['difficulty']; topics: string[]; existing?: Set<string>; classBand?: ClassBand; pages?: number[] }) {
   const seen = new Set(opts.existing ?? []);
   const valid: ValidQuestion[] = [];
   const rejected: string[] = [];
@@ -52,7 +52,7 @@ export function validateQuestions(raw: RawQuestion[], opts: { optionCount: numbe
       correctOptionId: correctIndex >= 0 ? OPTION_IDS[correctIndex] : 'Z',
       explanation: (r.explanation ?? '').trim(),
       topic: topic.slice(0, 120),
-      difficulty: opts.difficulty,
+      difficulty: opts.difficulty === 'Mixed' ? (DIFFICULTIES.find((d) => d === r.difficulty) ?? 'Medium') : opts.difficulty,
       marks: 1,
       // A wrong or missing detail is dropped; it is no reason to lose the question.
       ...questionDetails({
@@ -108,6 +108,8 @@ export interface Prepared {
   pages?: number[];
   summary: string;
   truncated: boolean;
+  /** Questions wanted per difficulty, for a mixed quiz. */
+  mix?: DifficultyMix;
   /** Approved bank questions the request already has; the new ones must differ from them. */
   bank?: Array<{ questionHash: string; question: string }>;
 }
@@ -151,8 +153,20 @@ export async function prepare(request: GenerationRequest, actor: Actor): Promise
   // Only plain topic prompts are shareable; private material and teacher instructions stay institution-scoped.
   const shareable = request.source.method !== 'pdf' && !request.instructions && settings.globalCacheEnabled;
   const scope = shareable ? 'global' : 'institution';
-  const cacheKey = buildCacheKey({ request, topics, sourceHash, model: gen.model, temperature: gen.temperature, cacheVersion: settings.cacheVersion });
-  return { request, scope, institutionId: scope === 'global' ? null : actor.institutionId, cacheKey, topics, sourceText, pages, summary: `${request.subject}: ${summary}`.slice(0, 200), truncated };
+  const mix = request.difficulty === 'Mixed' ? mixCounts(request.questionCount) : undefined;
+  const cacheKey = buildCacheKey({ request, topics, mix, sourceHash, model: gen.model, temperature: gen.temperature, cacheVersion: settings.cacheVersion });
+  return { request, scope, institutionId: scope === 'global' ? null : actor.institutionId, cacheKey, topics, sourceText, pages, summary: `${request.subject}: ${summary}`.slice(0, 200), truncated, mix };
+}
+
+/** The mix still needed after some questions are there, for exactly `missing` more. */
+function lessOf(mix: DifficultyMix, have: string[], missing: number): DifficultyMix {
+  const out = { ...mix };
+  let left = missing;
+  for (const d of ['Medium', 'Easy', 'Hard'] as const) {
+    out[d] = Math.min(left, Math.max(0, mix[d] - have.filter((h) => h === d).length));
+    left -= out[d];
+  }
+  return out;
 }
 
 /** What is left for the cache or the AI once the bank questions are taken out of the request. Null: nothing. */
@@ -164,14 +178,16 @@ async function shortfall(p: Prepared, bank: QuestionDoc[], actor: Actor): Promis
   // The AI is shown the questions to avoid. If any is private to the school, the new set stays private too.
   const isPrivate = p.scope === 'institution' || bank.some((q) => q.scope === 'institution');
   const request = { ...p.request, questionCount: missing };
+  const mix = p.mix && lessOf(p.mix, bank.map((q) => q.difficulty), missing);
   const [settings, gen] = [await getSettings(), generator()];
   return {
     ...p,
     request,
     topics,
+    mix,
     scope: isPrivate ? 'institution' : 'global',
     institutionId: isPrivate ? actor.institutionId : null,
-    cacheKey: buildCacheKey({ request, topics, model: gen.model, temperature: gen.temperature, cacheVersion: settings.cacheVersion, exclude: bank.map((q) => q.questionHash) }),
+    cacheKey: buildCacheKey({ request, topics, mix, model: gen.model, temperature: gen.temperature, cacheVersion: settings.cacheVersion, exclude: bank.map((q) => q.questionHash) }),
     bank: bank.map((q) => ({ questionHash: q.questionHash, question: q.question })),
   };
 }
@@ -214,7 +230,7 @@ async function generateValidated(params: GenerateParams, existing = new Set<stri
   if (valid.length < target) {
     const missing = target - valid.length;
     const seen = new Set([...existing, ...valid.map((q) => q.questionHash)]);
-    const topUp = validate(await call({ ...params, count: missing, topics: params.topics.length ? [{ name: params.topics[0].name, count: missing }] : [], avoid: [...valid.map((q) => q.question), ...(params.avoid ?? [])].slice(0, 40) }), seen);
+    const topUp = validate(await call({ ...params, count: missing, mix: params.mix && lessOf(params.mix, valid.map((q) => q.difficulty), missing), topics: params.topics.length ? [{ name: params.topics[0].name, count: missing }] : [], avoid: [...valid.map((q) => q.question), ...(params.avoid ?? [])].slice(0, 40) }), seen);
     valid.push(...topUp.valid.slice(0, missing));
   }
   if (valid.length > target) valid.length = target;
@@ -259,7 +275,7 @@ export async function startGeneration(request: GenerationRequest, actor: Actor, 
     if (existing) return existing;
   }
   const full = await prepare(request, actor);
-  const bank = await approvedFor(request, full.topics, actor.institutionId, (await getSettings()).globalCacheEnabled);
+  const bank = await approvedFor(request, planCells(full.topics, request.difficulty, full.mix), actor.institutionId, (await getSettings()).globalCacheEnabled);
   const prepared = await shortfall(full, bank, actor);
   const cached = prepared && (await QuizGenerationCache.findOne({ scope: prepared.scope, institutionId: prepared.institutionId, cacheKey: prepared.cacheKey, status: 'ready' }).select('expiresAt').lean());
   const likelyHit = !prepared || Boolean(cached && (!cached.expiresAt || cached.expiresAt > new Date()));
@@ -327,6 +343,7 @@ async function resolveQuestionSet(prepared: Prepared, actor: Actor, correlationI
           subject: r.subject,
           language: r.language,
           difficulty: r.difficulty,
+          mix: prepared.mix,
           optionCount: r.optionCount,
           topics: prepared.topics,
           count: r.questionCount,

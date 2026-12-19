@@ -182,6 +182,7 @@ export function QuizSettingsFields({ form, lookups, showDifficulty = true, total
       <Input label="Language" error={e.language?.message} {...register('language')} />
       {showDifficulty ? (
         <Select label="Difficulty" {...register('difficulty')}>
+          <option value="Mixed">Mixed (30% easy, 50% medium, 20% hard)</option>
           <option>Easy</option>
           <option>Medium</option>
           <option>Hard</option>
@@ -201,6 +202,7 @@ export function QuizSettingsFields({ form, lookups, showDifficulty = true, total
           <option value="END_OF_QUIZ">End of quiz: answers after submission</option>
           <option value="SCORE_ONLY">Score only: never reveal answers</option>
         </Select>
+        <Checkbox label="Shuffle questions" description="Each student gets the questions in a different order." {...register('shuffleQuestions')} />
         {immediate && <Checkbox label="Show correct answers" description="Reveal the correct option and explanation for wrong answers." {...register('showCorrectAnswers')} />}
       </div>
 
@@ -249,7 +251,7 @@ export const DEFAULT_SETTINGS: QuizSettingsValues = {
   subjectId: undefined,
   subjectName: '',
   language: 'English',
-  difficulty: 'Medium',
+  difficulty: 'Mixed',
   marksPerQuestion: 1,
   negativeMarking: 0,
   durationMinutes: null,
@@ -257,6 +259,7 @@ export const DEFAULT_SETTINGS: QuizSettingsValues = {
   immediateFeedback: false,
   showCorrectAnswers: true,
   displayMode: 'one',
+  shuffleQuestions: true,
   passingPercentage: 40,
   navigationPolicy: 'free',
   requireFullscreen: false,

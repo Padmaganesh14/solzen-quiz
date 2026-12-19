@@ -60,9 +60,18 @@ export function examPolicyOf(v: Partial<Version>) {
   };
 }
 
-export const versionOf = async (attempt: { quizVersionId: Types.ObjectId }) => {
-  const v = await QuizVersion.findById(attempt.quizVersionId).lean();
+/**
+ * The version behind an attempt (or an assignment). With shuffling on, an attempt sees the
+ * questions in its own order, worked out from its id: every request, including the checks of
+ * forward-only navigation, then agrees on the order without storing it.
+ */
+export const versionOf = async (of: { _id: Types.ObjectId; quizVersionId: Types.ObjectId; attemptNumber?: number }) => {
+  const v = await QuizVersion.findById(of.quizVersionId).lean();
   if (!v) throw notFound('Quiz version not found');
+  if (v.shuffleQuestions && of.attemptNumber !== undefined) {
+    const rank = new Map(v.questions.map((q) => [q.qid, sha256(`${of._id}:${q.qid}`)]));
+    v.questions.sort((a, b) => (rank.get(a.qid)! < rank.get(b.qid)! ? -1 : 1));
+  }
   return v as Version;
 };
 

@@ -320,6 +320,7 @@ const quizView = (q: Record<string, any>, extra: Record<string, unknown> = {}) =
   immediateFeedback: q.immediateFeedback,
   showCorrectAnswers: q.showCorrectAnswers,
   displayMode: q.displayMode,
+  shuffleQuestions: q.shuffleQuestions ?? false,
   // Quizzes saved before examination mode have no exam fields: report the effective defaults.
   passingPercentage: q.passingPercentage === undefined ? null : q.passingPercentage,
   navigationPolicy: q.navigationPolicy ?? 'free',
@@ -604,6 +605,7 @@ teacherRouter.post(
             immediateFeedback: quiz.immediateFeedback,
             showCorrectAnswers: quiz.showCorrectAnswers,
             displayMode: quiz.displayMode,
+            shuffleQuestions: quiz.shuffleQuestions,
             passingPercentage: quiz.passingPercentage,
             navigationPolicy: quiz.navigationPolicy,
             requireFullscreen: quiz.requireFullscreen,
