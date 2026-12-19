@@ -6,7 +6,7 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { toast } from 'sonner';
 import clsx from 'clsx';
 import { BookText, CheckCircle2, Database, FileText, Layers, Loader2, Plus, Sparkles, Trash2, Upload, type LucideIcon } from 'lucide-react';
-import { MAX_QUIZ_PAGES, quizSettingsSchema, type GenerationRequest } from '@portal/shared';
+import { CLASS_BANDS, MAX_QUIZ_PAGES, quizSettingsSchema, type ClassBand, type GenerationRequest } from '@portal/shared';
 import { Badge, Button, Card, Input, Notice, PageHeader, Select, Textarea } from '@/components/ui';
 import { ApiError, api, apiRequest, errorMessage } from '@/lib/api';
 import { UPLOAD_ACCEPT, uploadBody } from '@/lib/uploads';
@@ -122,6 +122,7 @@ export function QuizBuilderPage() {
   const [pages, setPages] = useState<number[]>([]);
   const [questionCount, setQuestionCount] = useState(10);
   const [optionCount, setOptionCount] = useState(4);
+  const [classBand, setClassBand] = useState<ClassBand | ''>('');
   const [instructions, setInstructions] = useState('');
   const [jobId, setJobId] = useState<string | null>(null);
   const [sourceError, setSourceError] = useState<string | null>(null);
@@ -247,7 +248,7 @@ export function QuizBuilderPage() {
           document.getElementById(src.focusId)?.focus();
           return blocked();
         }
-        const body: GenerationRequest = { subject: s.subjectName, source: src.source, questionCount, difficulty: s.difficulty, questionType: 'mcq_single', optionCount, language: s.language || 'English', marksPerQuestion: s.marksPerQuestion, instructions: instructions.trim() || undefined };
+        const body: GenerationRequest = { subject: s.subjectName, source: src.source, questionCount, difficulty: s.difficulty, questionType: 'mcq_single', optionCount, language: s.language || 'English', marksPerQuestion: s.marksPerQuestion, instructions: instructions.trim() || undefined, classBand: classBand || undefined };
         // A fresh key per click; re-sending the same click (double submit) is deduplicated server-side.
         idempotency.current = crypto.randomUUID();
         setJobId(null);
@@ -355,6 +356,10 @@ export function QuizBuilderPage() {
               <Input label="Questions" type="number" min={1} max={50} value={questionCount} onChange={(e) => setQuestionCount(Math.max(1, Math.min(50, Number(e.target.value) || 1)))} />
               <Select label="Options each" value={optionCount} onChange={(e) => setOptionCount(Number(e.target.value))}>
                 {[3, 4, 5, 6].map((n) => <option key={n} value={n}>{n}</option>)}
+              </Select>
+              <Select label="Written for class" value={classBand} onChange={(e) => setClassBand(e.target.value as ClassBand | '')}>
+                <option value="">Any class</option>
+                {CLASS_BANDS.map((b) => <option key={b} value={b}>Class {b}</option>)}
               </Select>
             </div>
             <Textarea className="mt-4" label="Instructions (optional)" hint="e.g. focus on word problems. Instructions keep the result private to your institution." maxLength={1000} value={instructions} onChange={(e) => setInstructions(e.target.value)} />

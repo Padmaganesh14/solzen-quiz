@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import type { Types } from 'mongoose';
-import { MAX_QUIZ_PAGES, normalizeMisconceptionTag, OPTION_IDS, questionSchema, type Difficulty, type GenerationRequest, type QuestionInput } from '@portal/shared';
+import { BLOOM_LEVELS, MAX_QUIZ_PAGES, normalizeMisconceptionTag, OPTION_IDS, questionDetails, questionSchema, type ClassBand, type Difficulty, type GenerationRequest, type QuestionInput } from '@portal/shared';
 import { AppError, badRequest, isDuplicateKeyError, notFound, serviceUnavailable, tooMany } from '../../lib/errors';
 import { logger } from '../../lib/logger';
 import { AIUsageLog, GenerationJob, LearningMaterial, Question, QuizGenerationCache } from '../../models/AI';
@@ -27,7 +27,7 @@ export interface ValidQuestion extends QuestionInput {
  * the requested number of distinct options, exactly one existing correct id, a meaningful
  * explanation, and no duplicates (by normalized hash) within the set or against `existing`.
  */
-export function validateQuestions(raw: RawQuestion[], opts: { optionCount: number; difficulty: Difficulty; topics: string[]; existing?: Set<string> }) {
+export function validateQuestions(raw: RawQuestion[], opts: { optionCount: number; difficulty: Difficulty; topics: string[]; existing?: Set<string>; classBand?: ClassBand; pages?: number[] }) {
   const seen = new Set(opts.existing ?? []);
   const valid: ValidQuestion[] = [];
   const rejected: string[] = [];
@@ -53,6 +53,13 @@ export function validateQuestions(raw: RawQuestion[], opts: { optionCount: numbe
       topic: topic.slice(0, 120),
       difficulty: opts.difficulty,
       marks: 1,
+      // A wrong or missing detail is dropped; it is no reason to lose the question.
+      ...questionDetails({
+        conceptTag: r.conceptTag?.replace(/\s+/g, ' ').trim().slice(0, 80).trim(),
+        bloomLevel: BLOOM_LEVELS.find((b) => b === r.bloomLevel),
+        classBand: opts.classBand,
+        sourcePage: opts.pages?.find((n) => n === r.sourcePage),
+      }),
     });
     if (!parsed.success) {
       rejected.push(parsed.error.issues[0]?.message ?? 'invalid');
@@ -74,7 +81,7 @@ export async function persistQuestions(questions: ValidQuestion[], scope: 'globa
   const ids: Id[] = [];
   for (const q of questions) {
     const filter = { scope, institutionId, questionHash: q.questionHash };
-    const doc = { ...filter, question: q.question, options: q.options, correctOptionId: q.correctOptionId, explanation: q.explanation, topic: q.topic, difficulty: q.difficulty, subject: meta.subject, language: meta.language };
+    const doc = { ...filter, question: q.question, options: q.options, correctOptionId: q.correctOptionId, explanation: q.explanation, topic: q.topic, difficulty: q.difficulty, ...questionDetails(q), subject: meta.subject, language: meta.language };
     try {
       const saved = await Question.findOneAndUpdate(filter, { $setOnInsert: doc }, { upsert: true, new: true });
       ids.push(saved._id);
@@ -96,6 +103,8 @@ export interface Prepared {
   cacheKey: string;
   topics: TopicPlan[];
   sourceText?: string;
+  /** Pages the source text was taken from. */
+  pages?: number[];
   summary: string;
   truncated: boolean;
 }
@@ -105,6 +114,7 @@ export async function prepare(request: GenerationRequest, actor: Actor): Promise
   const gen = generator();
   let sourceText: string | undefined;
   let sourceHash: string | undefined;
+  let pages: number[] | undefined;
   let truncated = false;
   let summary: string;
   if (request.source.method === 'pdf') {
@@ -124,8 +134,9 @@ export async function prepare(request: GenerationRequest, actor: Actor): Promise
     const stored = new Set(material.pages.map((p) => p.n));
     if (chosen?.some((n) => n <= material.pageCount && !stored.has(n))) throw badRequest('The selected pages have not been read yet. Select them again and wait until they are ready.');
     const sel = selectSourceText(material.pages.map((p) => ({ n: p.n ?? 0, text: p.text ?? '' })), request.source.pages);
-    if (sel.text.length < 200) throw badRequest('The selected pages contain too little text to generate questions from');
+    if (sel.chars < 200) throw badRequest('The selected pages contain too little text to generate questions from');
     sourceText = sel.text;
+    pages = sel.pages;
     truncated = sel.truncated;
     // Hash the normalized extracted content, never the filename.
     sourceHash = crypto.createHash('sha256').update(normText(sel.text)).digest('hex');
@@ -138,7 +149,7 @@ export async function prepare(request: GenerationRequest, actor: Actor): Promise
   const shareable = request.source.method !== 'pdf' && !request.instructions && settings.globalCacheEnabled;
   const scope = shareable ? 'global' : 'institution';
   const cacheKey = buildCacheKey({ request, topics, sourceHash, model: gen.model, temperature: gen.temperature, cacheVersion: settings.cacheVersion });
-  return { request, scope, institutionId: scope === 'global' ? null : actor.institutionId, cacheKey, topics, sourceText, summary: `${request.subject}: ${summary}`.slice(0, 200), truncated };
+  return { request, scope, institutionId: scope === 'global' ? null : actor.institutionId, cacheKey, topics, sourceText, pages, summary: `${request.subject}: ${summary}`.slice(0, 200), truncated };
 }
 
 /* ------------------------------ Generation ------------------------------ */
@@ -170,7 +181,7 @@ async function generateValidated(params: GenerateParams, existing = new Set<stri
     }
   };
   const topicNames = params.topics.map((t) => t.name);
-  const validate = (raw: RawQuestion[], seen: Set<string>) => validateQuestions(raw, { optionCount: params.optionCount, difficulty: params.difficulty, topics: topicNames.length ? topicNames : [params.subject], existing: seen });
+  const validate = (raw: RawQuestion[], seen: Set<string>) => validateQuestions(raw, { optionCount: params.optionCount, difficulty: params.difficulty, topics: topicNames.length ? topicNames : [params.subject], existing: seen, classBand: params.classBand, pages: params.pages });
 
   const first = validate(await call(params), existing);
   const valid = first.valid;
@@ -294,7 +305,9 @@ async function resolveQuestionSet(prepared: Prepared, actor: Actor, correlationI
           topics: prepared.topics,
           count: r.questionCount,
           sourceText: prepared.sourceText,
+          pages: prepared.pages,
           instructions: r.instructions,
+          classBand: r.classBand,
         });
         const ids = await persistQuestions(result.questions, prepared.scope, prepared.institutionId, { subject: r.subject, language: r.language });
         await complete(got.entry._id, got.token, ids, settings.cacheTtlDays);
@@ -351,22 +364,24 @@ export async function sweepStaleJobs() {
 /** Generates one replacement question (not cached: the teacher explicitly wants something new). */
 export async function regenerateOne(
   actor: Actor,
-  input: { subject: string; language: string; difficulty: Difficulty; optionCount: number; topic: string; existingHashes: string[]; avoid: string[]; request?: GenerationRequest },
+  input: { subject: string; language: string; difficulty: Difficulty; optionCount: number; topic: string; existingHashes: string[]; avoid: string[]; request?: GenerationRequest; classBand?: ClassBand },
   correlationId: string,
 ) {
   if (!generator().configured) throw serviceUnavailable('AI question generation is not configured.');
   await assertQuota(actor);
   const started = Date.now();
   let sourceText: string | undefined;
+  let pages: number[] | undefined;
   let scope: 'global' | 'institution' = 'institution';
   if (input.request) {
     const prepared = await prepare(input.request, actor);
     sourceText = prepared.sourceText;
+    pages = prepared.pages;
     scope = prepared.scope;
   }
   try {
     const result = await generateValidated(
-      { subject: input.subject, language: input.language, difficulty: input.difficulty, optionCount: input.optionCount, topics: [{ name: input.topic, count: 1 }], count: 1, sourceText, avoid: input.avoid.slice(0, 40) },
+      { subject: input.subject, language: input.language, difficulty: input.difficulty, optionCount: input.optionCount, topics: [{ name: input.topic, count: 1 }], count: 1, sourceText, pages, classBand: input.classBand, avoid: input.avoid.slice(0, 40) },
       new Set(input.existingHashes),
     );
     const [id] = await persistQuestions(result.questions, scope, scope === 'global' ? null : actor.institutionId, { subject: input.subject, language: input.language });

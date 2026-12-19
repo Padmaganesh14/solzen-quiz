@@ -3,7 +3,7 @@ import { Router, type Request } from 'express';
 import multer from 'multer';
 import mongoose, { Types } from 'mongoose';
 import { z } from 'zod';
-import { type ClassBand, assignQuizSchema, confirmAnswerSchema, misconceptionQuerySchema, normalizeMisconceptionTag, dailyProblemDateQuerySchema, dailyProblemOverrideSchema, generationRequestSchema, objectIdSchema, questionSchema, quizSettingsSchema, readPagesSchema, pastedTextSchema, feedbackEditSchema, MAX_PDF_MB, MAX_PHOTOS, type GenerationRequest } from '@portal/shared';
+import { type ClassBand, assignQuizSchema, confirmAnswerSchema, misconceptionQuerySchema, normalizeMisconceptionTag, questionDetails, dailyProblemDateQuerySchema, dailyProblemOverrideSchema, generationRequestSchema, objectIdSchema, questionSchema, quizSettingsSchema, readPagesSchema, pastedTextSchema, feedbackEditSchema, MAX_PDF_MB, MAX_PHOTOS, type GenerationRequest } from '@portal/shared';
 import { AppError, badRequest, conflict, notFound } from '../../lib/errors';
 import { ah, ok } from '../../lib/http';
 import { guard, tenantOf } from '../../middleware/auth';
@@ -265,7 +265,7 @@ aiRouter.post(
   }),
 );
 
-const fullQuestion = (q: { _id?: Types.ObjectId; question: string; options: Array<{ id: string; text: string; misconceptionTag?: string | null }>; correctOptionId: string; explanation: string; topic: string; difficulty: string; questionHash: string }) => ({
+const fullQuestion = (q: { _id?: Types.ObjectId; question: string; options: Array<{ id: string; text: string; misconceptionTag?: string | null }>; correctOptionId: string; explanation: string; topic: string; difficulty: string; questionHash: string } & Parameters<typeof questionDetails>[0]) => ({
   sourceQuestionId: q._id?.toString(),
   questionHash: q.questionHash,
   question: q.question,
@@ -275,6 +275,7 @@ const fullQuestion = (q: { _id?: Types.ObjectId; question: string; options: Arra
   explanation: q.explanation,
   topic: q.topic,
   difficulty: q.difficulty,
+  ...questionDetails(q),
 });
 
 aiRouter.get(
@@ -356,6 +357,7 @@ function buildQuizQuestions(input: Array<z.infer<typeof editableQuestion>>, exis
       topic: q.topic,
       difficulty: q.difficulty,
       marks: q.marks,
+      ...questionDetails(q),
       // Kept on the server; it lapses by itself when the question or its answer changes.
       answerConfirmedFor: (q.qid && known.get(q.qid)?.answerConfirmedFor) || undefined,
     };
@@ -434,7 +436,7 @@ teacherRouter.get(
     const assignments = await QuizAssignment.find({ quizId: quiz._id }).populate('classId', 'name').sort({ createdAt: -1 }).lean();
     ok(res, {
       quiz: quizView(quiz.toObject(), {
-        questions: quiz.questions.map((q) => ({ qid: q.qid, sourceQuestionId: q.sourceQuestionId?.toString(), question: q.question, options: q.options.map((o) => ({ id: o.id, text: o.text, ...(o.misconceptionTag ? { misconceptionTag: o.misconceptionTag } : {}) })), correctOptionId: q.correctOptionId, explanation: q.explanation, topic: q.topic, difficulty: q.difficulty, marks: q.marks })),
+        questions: quiz.questions.map((q) => ({ qid: q.qid, sourceQuestionId: q.sourceQuestionId?.toString(), question: q.question, options: q.options.map((o) => ({ id: o.id, text: o.text, ...(o.misconceptionTag ? { misconceptionTag: o.misconceptionTag } : {}) })), correctOptionId: q.correctOptionId, explanation: q.explanation, topic: q.topic, difficulty: q.difficulty, marks: q.marks, ...questionDetails(q) })),
         assignments: assignments.map((a) => ({ id: a._id.toString(), className: (a.classId as unknown as { name?: string })?.name, startAt: a.startAt, dueAt: a.dueAt, students: a.studentIds.length })),
       }),
     });
@@ -558,6 +560,7 @@ teacherRouter.post(
         existingHashes: quiz.questions.filter((q) => q.qid !== target.qid).map((q) => q.questionHash),
         avoid: quiz.questions.map((q) => q.question),
         request: request?.source.method === 'pdf' ? request : undefined,
+        classBand: (target.classBand as ClassBand | null | undefined) ?? request?.classBand,
       },
       req.requestId ?? crypto.randomUUID(),
     );

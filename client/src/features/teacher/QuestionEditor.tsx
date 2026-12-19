@@ -1,6 +1,6 @@
 import clsx from 'clsx';
 import { ArrowDown, ArrowUp, CheckCircle2, RefreshCw, Trash2 } from 'lucide-react';
-import type { AnswerCheckView, Difficulty } from '@portal/shared';
+import { BLOOM_LEVELS, CLASS_BANDS, type AnswerCheckView, type BloomLevel, type ClassBand, type Difficulty } from '@portal/shared';
 import { Badge, Button, Notice } from '@/components/ui';
 import type { EditableQuestion } from './api';
 
@@ -67,6 +67,7 @@ export function QuestionEditor({ index, total, value: q, onChange, onRemove, onM
         <Badge tone="forest">{q.topic || 'No topic'}</Badge>
         <Badge>{q.difficulty}</Badge>
         <Badge>{q.marks} mark{q.marks === 1 ? '' : 's'}</Badge>
+        {q.sourcePage && <Badge>Page {q.sourcePage}</Badge>}
         {check?.status === 'checking' && <Badge>Checking answer…</Badge>}
         {check?.status === 'agrees' && <Badge tone="success">Answer checked</Badge>}
         {check?.status === 'confirmed' && <Badge tone="success">Answer confirmed</Badge>}
@@ -146,6 +147,24 @@ export function QuestionEditor({ index, total, value: q, onChange, onRemove, onM
         <div>
           <label className="label" htmlFor={`marks-${index}`}>Marks</label>
           <input id={`marks-${index}`} className="input" type="number" min={0.25} step={0.25} value={q.marks} readOnly={readOnly} onChange={(e) => set({ marks: Number(e.target.value) })} />
+        </div>
+        <div>
+          <label className="label" htmlFor={`concept-${index}`}>Concept (optional)</label>
+          <input id={`concept-${index}`} className="input" maxLength={80} value={q.conceptTag ?? ''} readOnly={readOnly} onChange={(e) => set({ conceptTag: e.target.value || undefined })} />
+        </div>
+        <div>
+          <label className="label" htmlFor={`bloom-${index}`}>Thinking level</label>
+          <select id={`bloom-${index}`} className="input" value={q.bloomLevel ?? ''} disabled={readOnly} onChange={(e) => set({ bloomLevel: (e.target.value || undefined) as BloomLevel | undefined })}>
+            <option value="">Not set</option>
+            {BLOOM_LEVELS.map((b) => <option key={b} value={b}>{b.charAt(0).toUpperCase() + b.slice(1)}</option>)}
+          </select>
+        </div>
+        <div>
+          <label className="label" htmlFor={`band-${index}`}>Class</label>
+          <select id={`band-${index}`} className="input" value={q.classBand ?? ''} disabled={readOnly} onChange={(e) => set({ classBand: (e.target.value || undefined) as ClassBand | undefined })}>
+            <option value="">Not set</option>
+            {CLASS_BANDS.map((b) => <option key={b} value={b}>{b}</option>)}
+          </select>
         </div>
       </div>
 

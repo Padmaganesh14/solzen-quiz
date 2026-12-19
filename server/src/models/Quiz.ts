@@ -1,5 +1,5 @@
 import { Schema, model, type InferSchemaType, type Types } from 'mongoose';
-import { CLASS_BANDS, CONFIDENCE_LEVELS, CONTENT_LANGUAGES, DIFFICULTIES, FEEDBACK_CASES, NAVIGATION_POLICIES, OPTION_IDS, RECOVERY_POLICIES, SUBMISSION_REASONS, TIP_TYPES, VIOLATION_POLICIES, VIOLATION_TYPES } from '@portal/shared';
+import { BLOOM_LEVELS, CLASS_BANDS, CONFIDENCE_LEVELS, CONTENT_LANGUAGES, DIFFICULTIES, FEEDBACK_CASES, NAVIGATION_POLICIES, OPTION_IDS, RECOVERY_POLICIES, SUBMISSION_REASONS, TIP_TYPES, VIOLATION_POLICIES, VIOLATION_TYPES } from '@portal/shared';
 
 // `misconceptionTag` labels what a wrong option represents. Students see only the one behind their own wrong answer, as interim feedback after submitting.
 const optionSchema = new Schema({ id: { type: String, enum: OPTION_IDS, required: true }, text: { type: String, required: true }, misconceptionTag: { type: String, maxlength: 80 } }, { _id: false });
@@ -17,6 +17,11 @@ export const quizQuestionSchema = new Schema(
     topic: { type: String, required: true },
     difficulty: { type: String, enum: DIFFICULTIES, required: true },
     marks: { type: Number, required: true },
+    // Teacher-only details; missing on questions saved before they existed.
+    conceptTag: { type: String, maxlength: 80 },
+    bloomLevel: { type: String, enum: BLOOM_LEVELS },
+    classBand: { type: String, enum: CLASS_BANDS },
+    sourcePage: Number,
     /** Fingerprint of the question and answer the teacher confirmed ("Check answer"). Any edit changes the fingerprint, so it lapses. */
     answerConfirmedFor: { type: String },
   },

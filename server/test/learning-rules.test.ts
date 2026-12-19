@@ -150,7 +150,7 @@ describe('misconception tags in generation', () => {
       { optionCount: 4, difficulty: 'Medium', topics: ['Fractions'] },
     );
     expect(valid[0].options.map((o) => o.misconceptionTag)).toEqual([undefined, 'adds numerators and denominators', undefined, 'multiplies denominators only']);
-    expect(PROMPT_VERSION).toBe('mcq-v2');
+    expect(PROMPT_VERSION).toBe('mcq-v3');
     const req = { subject: 'Maths', source: { method: 'topic' as const, topic: 'Fractions' }, questionCount: 4, difficulty: 'Medium' as const, questionType: 'mcq_single' as const, optionCount: 4, language: 'English', marksPerQuestion: 1 };
     const key = buildCacheKey({ request: req, topics: [{ name: 'Fractions', count: 4 }], model: 'm', temperature: 0.4, cacheVersion: 1 });
     expect(key).toMatch(/^[a-f0-9]{64}$/);

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { objectIdSchema } from './users';
-import { confidenceSchema, contentLanguageSchema } from './feedback';
+import { CLASS_BANDS, confidenceSchema, contentLanguageSchema, type ClassBand } from './feedback';
 
 export const DIFFICULTIES = ['Easy', 'Medium', 'Hard'] as const;
 export const difficultySchema = z.enum(DIFFICULTIES);
@@ -48,6 +48,34 @@ export function normalizeMisconceptionTag(tag: string | null | undefined): strin
   return t ? t : undefined;
 }
 
+export const BLOOM_LEVELS = ['remember', 'understand', 'apply', 'analyse'] as const;
+export type BloomLevel = (typeof BLOOM_LEVELS)[number];
+
+/** Details the AI adds to every question (requirements v1.0, Section 3). Teacher-only, and missing on older questions. */
+const questionDetailsShape = {
+  /** Free text until the concept map exists (Phase 3). */
+  conceptTag: z.string().trim().max(80).optional(),
+  bloomLevel: z.enum(BLOOM_LEVELS).optional(),
+  classBand: z.enum(CLASS_BANDS).optional(),
+  /** Page of the teacher's file the question is based on. */
+  sourcePage: z.number().int().min(1).max(5000).optional(),
+};
+export interface QuestionDetails {
+  conceptTag?: string;
+  bloomLevel?: BloomLevel;
+  classBand?: ClassBand;
+  sourcePage?: number;
+}
+/** The details that are set, for copying a question between the bank, a quiz and the teacher's screen. */
+export function questionDetails(q: { conceptTag?: string | null; bloomLevel?: string | null; classBand?: string | null; sourcePage?: number | null }): QuestionDetails {
+  return {
+    ...(q.conceptTag ? { conceptTag: q.conceptTag } : {}),
+    ...(q.bloomLevel ? { bloomLevel: q.bloomLevel as BloomLevel } : {}),
+    ...(q.classBand ? { classBand: q.classBand as ClassBand } : {}),
+    ...(q.sourcePage ? { sourcePage: q.sourcePage } : {}),
+  };
+}
+
 export const questionSchema = z
   .object({
     question: z.string().trim().min(8).max(1200),
@@ -57,6 +85,7 @@ export const questionSchema = z
     topic: z.string().trim().min(1).max(120),
     difficulty: difficultySchema,
     marks: z.number().min(0.25).max(100),
+    ...questionDetailsShape,
   })
   .superRefine((q, ctx) => {
     const ids = q.options.map((o) => o.id);
@@ -141,6 +170,8 @@ export const generationRequestSchema = z.object({
   language: z.string().trim().min(2).max(40).default('English'),
   marksPerQuestion: z.number().min(0.25).max(100).default(1),
   instructions: z.string().trim().max(1000).optional(),
+  /** Class the questions are written for. */
+  classBand: z.enum(CLASS_BANDS).optional(),
 });
 export type GenerationRequest = z.infer<typeof generationRequestSchema>;
 

@@ -1,5 +1,5 @@
 import { Schema, model, type InferSchemaType, type Types } from 'mongoose';
-import { DIFFICULTIES, OPTION_IDS } from '@portal/shared';
+import { BLOOM_LEVELS, CLASS_BANDS, DIFFICULTIES, OPTION_IDS } from '@portal/shared';
 
 // `misconceptionTag` labels what a wrong option represents. Students see only the one behind their own wrong answer, as interim feedback after submitting.
 const optionSchema = new Schema({ id: { type: String, enum: OPTION_IDS, required: true }, text: { type: String, required: true }, misconceptionTag: { type: String, maxlength: 80 } }, { _id: false });
@@ -20,6 +20,10 @@ const questionSchema = new Schema(
     explanation: { type: String, required: true },
     topic: { type: String, required: true },
     difficulty: { type: String, enum: DIFFICULTIES, required: true },
+    conceptTag: { type: String, maxlength: 80 },
+    bloomLevel: { type: String, enum: BLOOM_LEVELS },
+    classBand: { type: String, enum: CLASS_BANDS },
+    sourcePage: Number,
     subject: String,
     language: String,
     flagged: { type: Boolean, default: false },

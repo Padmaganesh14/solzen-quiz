@@ -178,7 +178,10 @@ Built in slices; each is tested and documented before the next.
 | 2.1a | Corrections: approved questions only in student practice; interim feedback and retries as §8 | Done |
 | 2.2a | PDF uploads to 20 MB, up to 50 selected pages per quiz, SHA-256 extraction reuse | Done |
 | 2.2b | Photos, DOCX, pasted text, Tamil OCR | Done |
-| 2.3 | Question details: concept, Bloom level, class band, source page; question bank used first | Not started |
+| 2.3a | Question details: concept, Bloom level, class band, source page | Done |
+| 2.3b | Approved questions from the question bank used first, AI only for the shortfall | Not started |
+| 2.3c | Defaults (30/50/20 difficulty mix, shuffled order); settings lock when the first student starts | Not started |
+| 2.3d | True/false and numeric questions | Not started |
 | 2.4 | Teacher review of held feedback; teacher edits kept per school (decided 2026-12-19); reports (3 hide an explanation) | Done (before 2.3) |
 | 2.5 | Redis locks and a separate BullMQ worker | Needs a Redis service |
 
@@ -240,6 +243,20 @@ Built in slices; each is tested and documented before the next.
 **Deployment:** two new packages, installed by the normal build: `mammoth` (Word text) and `@tesseract.js-data/tam` (Tamil OCR data, bundled, nothing is downloaded at run time). No new services or variables. OCR copies its language files (about 4 MB) to the temporary folder once per start.
 
 **Known limitations:** text only: equations, diagrams and tables in Word files and photos are not understood. PDFs whose Tamil uses old non-Unicode fonts contain unreadable text and are not detected; upload photos of those pages instead. iPhone HEIC photos are accepted only when the browser converts them to JPG.
+
+#### Slice 2.3a: question details (§3)
+
+- The AI gives every question a **concept** (free text until the concept map of Phase 3), a **Bloom level** (remember, understand, apply, analyse) and, for questions from a file, the **source page**. The **class band** is what the teacher picks under "Written for class"; the questions are then written for that class.
+- Teachers see and can change the concept, level and class of each question. Students never receive these details.
+- A detail that is missing or wrong (an unknown level, a page that was not selected) is left empty; the question is kept.
+
+**Database** (additive): optional `conceptTag`, `bloomLevel`, `classBand`, `sourcePage` on `questions` and on the questions in `quizzes` and `quizversions`. Older questions simply have none.
+
+**API** (backward compatible): optional `classBand` in `POST /api/ai/quizzes/generate`; the four optional fields on questions in teacher responses and quiz saves.
+
+**Deployment:** no new packages, services or variables. The question prompt version is now `mcq-v3`, so question sets cached before this release are not reused: the first request for each topic calls the AI once more. Existing quizzes and the question bank are unaffected.
+
+**Known limitations:** the details are the AI's own labels and their accuracy has not been measured. For Word files and pasted text, "page" means the part shown in the page picker. If the AI writes a question that is already in the bank word for word, the bank copy and its details are used.
 
 #### Slice 2.4: teacher review, school versions, reports (§5, §8)
 
