@@ -1,4 +1,4 @@
-import { BAND_RULES, BAND_TIP_TYPES, BANNED_WORDS, type ClassBand, type ContentLanguage, type TipType } from '@portal/shared';
+import { BAND_RULES, BAND_TIP_TYPES, BANNED_WORDS, type ClassBand, type ContentLanguage, type TipType, sameNumericText } from '@portal/shared';
 import { fingerprintText } from '../ai/fingerprint';
 import type { FeedbackOutput } from './prompt';
 
@@ -34,6 +34,7 @@ const bannedRx = new RegExp(`\\b(${BANNED_WORDS.join('|')})\\b`, 'i');
  * the text ("A. Rome" when Rome is B) stays a dispute.
  */
 export function solvesToKey(solved: string, q: QuestionSnapshot): boolean {
+  if (q.options.length === 1) return sameNumericText(solved.trim().replace(/\.$/, ''), q.options[0].text); // numeric
   const norm = (s: string) => fingerprintText(s).replace(/[.\s]+$/, '');
   const optionFor = (s: string) => q.options.find((o) => norm(o.text) === norm(s))?.id;
   const exact = optionFor(solved);
@@ -136,7 +137,7 @@ export function validateFeedback(out: FeedbackOutput, q: QuestionSnapshot, band:
   // "Read in Tamil" needs every option translated.
   const tr = out.translation;
   const trById = new Map(tr.options.map((o) => [o.id.trim().toUpperCase(), o.text.trim()]));
-  if (!tr.question.trim() || q.options.some((o) => !trById.get(o.id))) issues.push('translation: question or an option is missing');
+  if (!tr.question.trim() || (q.options.length > 1 && q.options.some((o) => !trById.get(o.id)))) issues.push('translation: question or an option is missing');
   if (language === 'ta' && !TAMIL.test(tr.question)) issues.push('translation: question is not in Tamil');
 
   if (issues.length) return { payload: null, issues, disputed };
@@ -145,7 +146,7 @@ export function validateFeedback(out: FeedbackOutput, q: QuestionSnapshot, band:
     disputed,
     issues,
     payload: {
-      translation: { question: tr.question.trim(), options: q.options.map((o) => ({ sourceText: o.text, text: trById.get(o.id)! })) },
+      translation: { question: tr.question.trim(), options: q.options.map((o) => ({ sourceText: o.text, text: trById.get(o.id) ?? o.text })) },
       tips: tips.map((t) => ({ type: t.type, text: t.text.trim() })),
       whyRight,
       wrongOptions: wrongIds.map((id) => {

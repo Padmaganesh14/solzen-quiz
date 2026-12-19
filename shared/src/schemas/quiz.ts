@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { objectIdSchema } from './users';
+import { MAX_NUMERIC_ANSWER, numericSpecSchema, numericText, type NumericSpec } from '../numeric';
 import { CLASS_BANDS, confidenceSchema, contentLanguageSchema, type ClassBand } from './feedback';
 
 export const DIFFICULTIES = ['Easy', 'Medium', 'Hard'] as const;
@@ -77,28 +78,33 @@ const questionDetailsShape = {
   classBand: z.enum(CLASS_BANDS).optional(),
   /** Page of the teacher's file the question is based on. */
   sourcePage: z.number().int().min(1).max(5000).optional(),
+  /** Numeric questions only: the answer is typed, not chosen. */
+  numeric: numericSpecSchema.optional(),
 };
 export interface QuestionDetails {
   conceptTag?: string;
   bloomLevel?: BloomLevel;
   classBand?: ClassBand;
   sourcePage?: number;
+  numeric?: NumericSpec;
 }
 /** The details that are set, for copying a question between the bank, a quiz and the teacher's screen. */
-export function questionDetails(q: { conceptTag?: string | null; bloomLevel?: string | null; classBand?: string | null; sourcePage?: number | null }): QuestionDetails {
+export function questionDetails(q: { conceptTag?: string | null; bloomLevel?: string | null; classBand?: string | null; sourcePage?: number | null; numeric?: NumericSpec | null }): QuestionDetails {
   return {
     ...(q.conceptTag ? { conceptTag: q.conceptTag } : {}),
     ...(q.bloomLevel ? { bloomLevel: q.bloomLevel as BloomLevel } : {}),
     ...(q.classBand ? { classBand: q.classBand as ClassBand } : {}),
     ...(q.sourcePage ? { sourcePage: q.sourcePage } : {}),
+    ...(q.numeric?.answer ? { numeric: { answer: q.numeric.answer, ...(q.numeric.tolerance ? { tolerance: q.numeric.tolerance } : {}), ...(q.numeric.unit ? { unit: q.numeric.unit } : {}), ...(q.numeric.unitRequired ? { unitRequired: true } : {}) } } : {}),
   };
 }
 
 export const questionSchema = z
   .object({
     question: z.string().trim().min(8).max(1200),
-    options: z.array(questionOptionSchema).min(2).max(6),
-    correctOptionId: z.enum(OPTION_IDS),
+    /** Ignored for numeric questions, which get one option holding the answer. */
+    options: z.array(questionOptionSchema).max(6).default([]),
+    correctOptionId: z.enum(OPTION_IDS).default('A'),
     explanation: z.string().trim().min(20, 'Explanation is too short').max(1500),
     topic: z.string().trim().min(1).max(120),
     difficulty: difficultySchema,
@@ -106,6 +112,8 @@ export const questionSchema = z
     ...questionDetailsShape,
   })
   .superRefine((q, ctx) => {
+    if (q.numeric) return;
+    if (q.options.length < 2) ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['options'], message: 'Add at least 2 options' });
     const ids = q.options.map((o) => o.id);
     if (new Set(ids).size !== ids.length) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['options'], message: 'Option ids must be unique' });
@@ -121,7 +129,8 @@ export const questionSchema = z
         message: 'Correct option must be one of the options',
       });
     }
-  });
+  })
+  .transform((q) => (q.numeric ? { ...q, options: [{ id: 'A' as const, text: numericText(q.numeric) } as z.infer<typeof questionOptionSchema>], correctOptionId: 'A' as const as OptionId } : q));
 export type QuestionInput = z.infer<typeof questionSchema>;
 
 /**
@@ -135,9 +144,15 @@ export interface AnswerCheckView {
   status: AnswerCheckStatus;
   /** With `differs`: the option the check chose, or null when it found no single right option. */
   solvedOptionId?: string | null;
+  /** The same for a numeric question: the number the check got, or null when it got none. */
+  solvedValue?: string | null;
 }
 /** The answer the teacher saw when confirming; refused if the saved question has another one. */
-export const confirmAnswerSchema = z.object({ correctOptionId: z.enum(OPTION_IDS) });
+export const confirmAnswerSchema = z.object({
+  correctOptionId: z.enum(OPTION_IDS),
+  /** Numeric questions: the answer with its unit, as shown to the teacher. */
+  numericAnswer: z.string().max(80).optional(),
+});
 
 /** Uploads (requirements v1.0, Section 3): files up to 20 MB; longer textbooks are accepted, with up to 50 pages used per quiz. */
 export const MAX_PDF_MB = 20;
@@ -183,8 +198,8 @@ export const generationRequestSchema = z.object({
   source: generationSourceSchema,
   questionCount: z.number().int().min(1).max(50),
   difficulty: quizDifficultySchema,
-  /** True/false questions always have two options; `optionCount` is then ignored. */
-  questionType: z.enum(['mcq_single', 'true_false']).default('mcq_single'),
+  /** True/false questions always have two options and numeric ones none to choose from; `optionCount` is then ignored. */
+  questionType: z.enum(['mcq_single', 'true_false', 'numeric']).default('mcq_single'),
   optionCount: z.number().int().min(3).max(6).default(4),
   language: z.string().trim().min(2).max(40).default('English'),
   marksPerQuestion: z.number().min(0.25).max(100).default(1),
@@ -271,7 +286,8 @@ export type AssignQuizInput = z.infer<typeof assignQuizSchema>;
 
 export const answerSchema = z.object({
   questionId: z.string().min(1).max(64),
-  selectedOptionId: z.enum(OPTION_IDS).nullable(),
+  /** The chosen option's id or, for a numeric question, what the student typed. Checked against the question on the server. */
+  selectedOptionId: z.string().trim().min(1).max(MAX_NUMERIC_ANSWER).nullable(),
   lock: z.boolean().optional().default(false),
   /**
    * Client save sequence (monotonic per attempt). A save is applied only if its sequence is newer

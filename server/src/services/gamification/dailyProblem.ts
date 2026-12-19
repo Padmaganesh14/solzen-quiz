@@ -49,6 +49,7 @@ export async function candidatePool(institutionId: Id, klass: ClassLike, day: st
     { $match: { institutionId, quizId: { $in: quizIds }, ...(locked.length ? { _id: { $nin: locked } } : {}), $or: [{ subjectId: { $in: ids } }, { subjectName: { $in: names } }] } },
     { $sort: { createdAt: -1 } },
     { $unwind: '$questions' },
+    { $match: { 'questions.numeric': null } }, // answered by choosing an option
     ...(search ? [{ $match: { 'questions.question': { $regex: search.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), $options: 'i' } } }] : []),
     { $group: { _id: '$questions.questionHash', versionId: { $first: '$_id' }, subjectName: { $first: '$subjectName' }, q: { $first: '$questions' } } },
     { $match: { _id: { $nin: exclude } } },

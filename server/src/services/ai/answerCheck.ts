@@ -8,7 +8,7 @@
  */
 import crypto from 'node:crypto';
 import type { Types } from 'mongoose';
-import type { AnswerCheckStatus, AnswerCheckView } from '@portal/shared';
+import { checkNumeric, readNumericAnswer, type AnswerCheckStatus, type AnswerCheckView, type NumericSpec } from '@portal/shared';
 import { sha256 } from '../../lib/crypto';
 import { AppError, isDuplicateKeyError } from '../../lib/errors';
 import { logger } from '../../lib/logger';
@@ -23,6 +23,7 @@ export interface CheckableQuestion {
   question: string;
   options: Array<{ id: string; text: string }>;
   correctOptionId: string;
+  numeric?: NumericSpec | null;
   /** Set on AI-written and question-bank questions. */
   sourceQuestionId?: unknown;
   /** Fingerprint of the exact question and answer the teacher confirmed. */
@@ -49,9 +50,9 @@ export function setAnswerCheckTiming(t: { publishWaitMs?: number; backoffMs?: nu
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** Identity of a question without its answer. */
-export const solveKey = (q: Pick<CheckableQuestion, 'question' | 'options'>) =>
-  sha256(JSON.stringify({ v: SOLVER_VERSION, stem: fingerprintText(q.question), options: q.options.map((o) => fingerprintText(o.text)).sort() }));
+/** Identity of a question without its answer. The only option of a numeric question is its answer, so the unit is used instead. */
+export const solveKey = (q: Pick<CheckableQuestion, 'question' | 'options' | 'numeric'>) =>
+  sha256(JSON.stringify({ v: SOLVER_VERSION, stem: fingerprintText(q.question), ...(q.numeric ? { numeric: true, unit: q.numeric.unit ?? '' } : { options: q.options.map((o) => fingerprintText(o.text)).sort() }) }));
 
 const isConfirmed = (q: CheckableQuestion) => Boolean(q.answerConfirmedFor) && q.answerConfirmedFor === questionFingerprint(q);
 const needsCheck = (q: CheckableQuestion) => Boolean(q.sourceQuestionId) && !isConfirmed(q);
@@ -89,26 +90,33 @@ async function claim(key: string, token: string) {
 
 async function runChecks(subject: string, questions: CheckableQuestion[], ctx: Ctx) {
   const unique = [...new Map(questions.map((q) => [solveKey(q), q] as const))];
+  // Numbers and options are asked for differently, so they never share a request.
+  await runBatches(subject, unique.filter(([, q]) => !q.numeric), ctx);
+  await runBatches(subject, unique.filter(([, q]) => q.numeric), ctx);
+}
+
+async function runBatches(subject: string, unique: Array<readonly [string, CheckableQuestion]>, ctx: Ctx) {
   for (let i = 0; i < unique.length; i += BATCH) {
     // Each batch is claimed just before it is solved, so its lock never ages while it waits.
     const token = crypto.randomUUID();
-    const mine: Array<[string, CheckableQuestion]> = [];
+    const mine: Array<readonly [string, CheckableQuestion]> = [];
     for (const entry of unique.slice(i, i + BATCH)) if (await claim(entry[0], token)) mine.push(entry);
     if (mine.length) await solveBatch(subject, mine, token, ctx);
   }
 }
 
-async function solveBatch(subject: string, batch: Array<[string, CheckableQuestion]>, token: string, ctx: Ctx) {
+async function solveBatch(subject: string, batch: Array<readonly [string, CheckableQuestion]>, token: string, ctx: Ctx) {
   const release = { lockOwner: null, lockExpiresAt: null };
   try {
     // Only the stem and options are passed on: the solver must not see the key.
-    const res = await callSolver({ subject, questions: batch.map(([, q]) => ({ question: q.question, options: q.options.map((o) => ({ id: o.id, text: o.text })) })) }, ctx);
-    const byNumber = new Map(res.answers.map((a) => [a.number, a.optionId]));
+    const numeric = Boolean(batch[0][1].numeric);
+    const res = await callSolver({ subject, ...(numeric ? { numeric } : {}), questions: batch.map(([, q]) => (q.numeric ? { question: q.question, options: [], unit: q.numeric.unit ?? undefined } : { question: q.question, options: q.options.map((o) => ({ id: o.id, text: o.text })) })) }, ctx);
+    const byNumber = new Map(res.answers.map((a) => [a.number, numeric ? a.value : a.optionId]));
     for (const [i, [key, q]] of batch.entries()) {
       const optionId = byNumber.get(i + 1);
-      const chosen = q.options.find((o) => o.id === optionId);
+      const solved = q.numeric ? (optionId && readNumericAnswer(optionId) ? optionId.trim() : null) : q.options.find((o) => o.id === optionId)?.text;
       // A skipped question was not checked; an unknown option or NONE means no single right option was found.
-      const result = optionId === undefined ? { status: 'failed' } : { status: 'solved', answer: chosen ? fingerprintText(chosen.text) : null, model: res.model };
+      const result = optionId === undefined ? { status: 'failed' } : { status: 'solved', answer: solved ? (q.numeric ? solved : fingerprintText(solved)) : null, model: res.model };
       await AnswerCheck.updateOne({ key, lockOwner: token }, { $set: { ...release, ...result } });
     }
   } catch (err) {
@@ -152,6 +160,8 @@ function viewOf(q: CheckableQuestion, row: Pick<AnswerCheckDoc, 'status' | 'answ
   if (!row) return view('unchecked');
   if (row.status === 'failed') return view('failed');
   if (row.status === 'checking') return view(row.lockExpiresAt && row.lockExpiresAt > new Date() ? 'checking' : 'unchecked');
+  // Compared like a student's answer, so a tolerance the teacher set counts here too. Fields are named because `numeric` can be a Mongoose sub-document, which does not spread.
+  if (q.numeric) return row.answer && checkNumeric({ answer: q.numeric.answer, tolerance: q.numeric.tolerance, unit: q.numeric.unit }, row.answer).isCorrect ? view('agrees') : { ...view('differs'), solvedValue: row.answer ?? null };
   const solved = row.answer ? q.options.find((o) => fingerprintText(o.text) === row.answer) : undefined;
   return solved?.id === q.correctOptionId ? view('agrees') : view('differs', solved?.id ?? null);
 }

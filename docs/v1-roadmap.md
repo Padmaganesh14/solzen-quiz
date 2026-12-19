@@ -182,7 +182,7 @@ Built in slices; each is tested and documented before the next.
 | 2.3b | Approved questions from the question bank used first, AI only for the shortfall | Done |
 | 2.3c | Defaults (30/50/20 difficulty mix, shuffled order); settings lock when the first student starts | Done |
 | 2.3d | True/false questions | Done |
-| 2.3e | Numeric answers | Needs decisions (see slice 2.3d) |
+| 2.3e | Numeric answers (decided 2026-12-19) | Done |
 | 2.4 | Teacher review of held feedback; teacher edits kept per school (decided 2026-12-19); reports (3 hide an explanation) | Done (before 2.3) |
 | 2.5 | Redis locks and a separate BullMQ worker | Deferred by decision (2026-12-19); see below |
 | 2.6 | Database driver security update | Done |
@@ -294,13 +294,30 @@ Built in slices; each is tested and documented before the next.
 #### Slice 2.3d: true/false questions (§3)
 
 - Under "Question type" the teacher chooses multiple choice or true/false for the whole request. A true/false question is a statement with the options True and False in the quiz language. The answer check, the question bank, mixed difficulty, feedback and regenerating one question all work as for other questions.
-- **Not included: numeric answers.** Every answer in the portal is one of the lettered options, and the requirements do not say how close a number must be, how units are handled, or how to explain a wrong number that no option stands for. These need a decision first.
+- Multiple choice with four options stays the default. The quiz editor shows a notice when more than half of a quiz is true/false; it does not block publishing.
 
 **Database:** no change. **API** (backward compatible): `questionType: "true_false"` in `POST /api/ai/quizzes/generate`; `optionCount` is then ignored.
 
 **Deployment:** no new packages, services or variables. Deploy the server before the client.
 
 **Known limitations:** one request makes one type; to mix types, add true/false questions by hand. Guessing is right half the time.
+
+#### Slice 2.3e: numeric answers (§3)
+
+- **The student types a number.** The unit is always shown next to the box. An answer that cannot be read as one number ("abc", "1,5", "20 + 5") is pointed out at once and not saved.
+- **Exact by default.** Values are compared as exact fractions, so 20, 20.0, 40/2 and 2 × 10^1 are equal, and 0.33 is not 1/3. There is no built-in tolerance. A teacher can allow a difference for one question; the AI never sets one.
+- **Units.** A wrong unit is always marked wrong. A missing unit is wrong only when the teacher ticks "Students must write the unit too". Common spellings are accepted (cm², cm2, sq cm; Rs., ₹, rupees). Units are not converted: 0.2 m is not accepted for 20 cm. If only the unit is wrong, the feedback says so.
+- **Check and approval.** The answer check solves the question without being shown the answer. If it gets another number, publishing is blocked until the teacher corrects or confirms it. Students receive numeric questions only from a published quiz.
+- **Feedback.** The four cases, the class bands and Tamil work as for other questions. No option stands for a wrong number, so "wrong but sure" gets the explanation from the basics instead of one about a particular wrong idea.
+- **The answer is never sent to students** before they may see it, only the unit.
+
+**Database** (additive): optional `numeric` {answer, tolerance, unit, unitRequired} on `questions` and on the questions in `quizzes` and `quizversions`. The answer text is also the question's only option. What the student typed is stored in `studentanswers.selectedOptionId`. No migration.
+
+**API** (backward compatible): `questionType: "numeric"` in `POST /api/ai/quizzes/generate`; optional `numeric` on questions in teacher requests and responses; `numericAnswer` in `confirm-answer`; `numeric: {unit, unitRequired}` on a student's question, and `correctAnswer` and `unitProblem` in its feedback.
+
+**Deployment:** no new packages, services or variables. Deploy the server before the client. **Once a numeric quiz is published, do not roll the server back to an earlier version:** it would show students the only option, which is the answer. See [deploy.md](deploy.md).
+
+**Known limitations:** numeric questions are used in quizzes only; practice, reviews, flashcards and the problem of the day need options. One request makes one type; to mix types, use "Add number question" in the editor. A unit the portal does not know must be typed as the teacher wrote it. The quality of numeric questions and solutions from the real AI has not been measured.
 
 #### Slice 2.4: teacher review, school versions, reports (§5, §8)
 
@@ -359,4 +376,4 @@ Decision of 2026-12-19: keep the MongoDB locks and add no new service for now. T
 
 **Old-data check:** the version on `main` filled a throwaway database, then this version opened it, then `main` opened it again. Connecting changed no document and dropped no index. Old passwords, quizzes, drafts, results and stored PDFs worked, an attempt started on the old version was submitted on the new one, and other schools were refused. Run on MongoDB 7.0.24 and 8.3.16.
 
-**Deployment:** needs Node 20.19 or newer (Render uses 22) and MongoDB 4.2 or newer (Atlas is newer). No new variables. This update alone can be rolled back freely.
+**Deployment:** needs Node 20.19 or newer (Render uses 22) and MongoDB 4.4 or newer. No new variables. This update alone can be rolled back freely.

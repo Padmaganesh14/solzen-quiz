@@ -1,6 +1,6 @@
 import clsx from 'clsx';
 import { ArrowDown, ArrowUp, CheckCircle2, RefreshCw, Trash2 } from 'lucide-react';
-import { BLOOM_LEVELS, CLASS_BANDS, type AnswerCheckView, type BloomLevel, type ClassBand, type Difficulty } from '@portal/shared';
+import { BLOOM_LEVELS, CLASS_BANDS, numericSpecSchema, numericText, type AnswerCheckView, type BloomLevel, type ClassBand, type Difficulty, type NumericSpec } from '@portal/shared';
 import { Badge, Button, Notice } from '@/components/ui';
 import type { EditableQuestion } from './api';
 
@@ -10,14 +10,22 @@ export function blankQuestion(optionCount = 4, marks = 1, topic = ''): EditableQ
   return { question: '', options: IDS.slice(0, optionCount).map((id) => ({ id, text: '' })), correctOptionId: 'A', explanation: '', topic, difficulty: 'Medium', marks };
 }
 
+/** A question the student answers by typing a number. */
+export const blankNumericQuestion = (marks = 1, topic = ''): EditableQuestion => ({ ...blankQuestion(0, marks, topic), numeric: { answer: '' } });
+
 /** Client-side mirror of the server checks so teachers see problems before saving. */
 export function questionProblems(q: EditableQuestion): string[] {
   const p: string[] = [];
   if (q.question.trim().length < 8) p.push('Question text is too short');
-  if (q.options.some((o) => !o.text.trim())) p.push('Every option needs text');
-  const texts = q.options.map((o) => o.text.trim().toLowerCase());
-  if (new Set(texts).size !== texts.length) p.push('Options must be distinct');
-  if (!q.options.some((o) => o.id === q.correctOptionId)) p.push('Choose the correct option');
+  if (q.numeric) {
+    const r = numericSpecSchema.safeParse(q.numeric);
+    if (!r.success) p.push(...r.error.issues.map((i) => i.message));
+  } else {
+    if (q.options.some((o) => !o.text.trim())) p.push('Every option needs text');
+    const texts = q.options.map((o) => o.text.trim().toLowerCase());
+    if (new Set(texts).size !== texts.length) p.push('Options must be distinct');
+    if (!q.options.some((o) => o.id === q.correctOptionId)) p.push('Choose the correct option');
+  }
   if (q.explanation.trim().length < 20) p.push('Explanation must be at least 20 characters');
   if (!q.topic.trim()) p.push('Topic is required');
   return p;
@@ -44,8 +52,8 @@ function AnswerCheckNotice({ check, answer, onConfirm, confirming }: { check: An
   const text =
     check.status === 'failed'
       ? 'We couldn’t check this answer automatically. Check it yourself before you publish.'
-      : check.solvedOptionId
-        ? `We solved this question separately and got ${check.solvedOptionId}, not ${answer}. Correct the question, or confirm your answer.`
+      : check.solvedOptionId || check.solvedValue
+        ? `We solved this question separately and got ${check.solvedOptionId || check.solvedValue}, not ${answer}. Correct the question, or confirm your answer.`
         : 'We solved this question separately and found no single right option. Correct the question, or confirm your answer.';
   return (
     <div className="mt-4">
@@ -54,6 +62,31 @@ function AnswerCheckNotice({ check, answer, onConfirm, confirming }: { check: An
         {onConfirm && <Button className="mt-2" size="sm" variant="secondary" loading={confirming} onClick={onConfirm}>{`Confirm ${answer} is correct`}</Button>}
       </Notice>
     </div>
+  );
+}
+
+/** The answer of a numeric question. Exact unless the teacher allows a difference. */
+function NumericFields({ index, value: n, readOnly, onChange }: { index: number; value: NumericSpec; readOnly?: boolean; onChange: (n: NumericSpec) => void }) {
+  const field = (key: 'answer' | 'tolerance' | 'unit', label: string, placeholder: string) => (
+    <div>
+      <label className="label" htmlFor={`${key}-${index}`}>{label}</label>
+      <input id={`${key}-${index}`} className="input" maxLength={key === 'unit' ? 20 : 40} placeholder={placeholder} value={n[key] ?? ''} readOnly={readOnly} onChange={(e) => onChange({ ...n, [key]: e.target.value })} />
+    </div>
+  );
+  return (
+    <fieldset className="mt-4">
+      <legend className="label">Answer. Students type a number.</legend>
+      <div className="grid gap-3 sm:grid-cols-3">
+        {field('answer', 'Correct number', 'e.g. 12.5')}
+        {field('unit', 'Unit (optional)', 'e.g. cm')}
+        {field('tolerance', 'Accept a difference of (optional)', 'Exact')}
+      </div>
+      <label className="mt-3 flex items-center gap-2 text-[14px]">
+        <input type="checkbox" className="h-4 w-4 accent-forest" checked={Boolean(n.unitRequired)} disabled={readOnly || !n.unit?.trim()} onChange={(e) => onChange({ ...n, unitRequired: e.target.checked })} />
+        Students must write the unit too
+      </label>
+      <p className="mt-1.5 text-[13px] text-ink-muted">20, 20.0 and 40/2 count as the same number. Students always see the unit next to the answer box.</p>
+    </fieldset>
   );
 }
 
@@ -88,7 +121,7 @@ export function QuestionEditor({ index, total, value: q, onChange, onRemove, onM
       <label className="label" htmlFor={`q-${index}`}>Question</label>
       <textarea id={`q-${index}`} className="input min-h-[72px]" value={q.question} readOnly={readOnly} onChange={(e) => set({ question: e.target.value })} />
 
-      <fieldset className="mt-4">
+      {q.numeric ? <NumericFields index={index} value={q.numeric} readOnly={readOnly} onChange={(numeric) => set({ numeric: numeric.unit?.trim() ? numeric : { ...numeric, unitRequired: false } })} /> : <fieldset className="mt-4">
         <legend className="label">Options. Select the correct answer.</legend>
         <div className="space-y-2">
           {q.options.map((o, i) => {
@@ -124,8 +157,8 @@ export function QuestionEditor({ index, total, value: q, onChange, onRemove, onM
             );
           })}
         </div>
-      </fieldset>
-      {check && <AnswerCheckNotice check={check} answer={q.correctOptionId} onConfirm={readOnly ? undefined : onConfirmAnswer} confirming={confirming} />}
+      </fieldset>}
+      {check && <AnswerCheckNotice check={check} answer={q.numeric ? numericText(q.numeric) : q.correctOptionId} onConfirm={readOnly ? undefined : onConfirmAnswer} confirming={confirming} />}
 
       <div className="mt-4 grid gap-3 sm:grid-cols-[1fr_160px_110px]">
         <div className="sm:col-span-3">

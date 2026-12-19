@@ -71,7 +71,7 @@ export async function scheduleAttemptMisses(attemptId: Id) {
   const today = await todayOf(attempt.institutionId);
   for (const w of wrong) {
     const q = version.questions.find((x) => x.qid === w.qid);
-    if (!q) continue;
+    if (!q || q.numeric) continue; // reviews are answered by choosing an option
     await recordMiss(attempt.institutionId, attempt.studentId, { ...q, subjectName: version.subjectName, quizVersionId: version._id, qid: q.qid } as Snapshot, 'attempt', `attempt:${attemptId}:${q.qid}`, today);
   }
 }

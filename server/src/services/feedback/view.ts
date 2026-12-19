@@ -3,7 +3,7 @@
  * Built only from stored content; never calls the AI.
  */
 import type { Types } from 'mongoose';
-import { feedbackCaseOf, type Confidence, type ContentLanguage, type FeedbackCase, type TipType } from '@portal/shared';
+import { checkNumeric, feedbackCaseOf, numericText, type NumericSpec, type Confidence, type ContentLanguage, type FeedbackCase, type TipType } from '@portal/shared';
 import { StudentAnswer } from '../../models';
 import { fingerprintText } from '../ai/fingerprint';
 import type { FeedbackPayload } from './validate';
@@ -22,6 +22,7 @@ interface Question {
   qid: string;
   options: Array<{ id: string; text: string; misconceptionTag?: string | null }>;
   correctOptionId: string;
+  numeric?: NumericSpec | null;
   explanation: string;
   topic: string;
 }
@@ -52,10 +53,14 @@ export interface PersonalFeedback {
   };
 }
 
-/** Section 5: "Not quite. The answer is B." No words such as "easy" or "obviously". */
-export function verdictOf(isCorrect: boolean, correctOptionId: string, language: ContentLanguage) {
-  if (language === 'ta') return isCorrect ? `சரி. விடை ${correctOptionId}.` : `சரியில்லை. சரியான விடை ${correctOptionId}.`;
-  return isCorrect ? `Correct. The answer is ${correctOptionId}.` : `Not quite. The answer is ${correctOptionId}.`;
+/** Section 5: "Not quite. The answer is B." No words such as "easy" or "obviously". `answer` is the letter or, for a numeric question, the number. */
+export function verdictOf(isCorrect: boolean, answer: string, language: ContentLanguage, unitProblem: 'missing' | 'wrong' | null = null) {
+  if (!isCorrect && unitProblem) {
+    if (language === 'ta') return `எண் சரி, ஆனால் அலகு ${unitProblem === 'missing' ? 'இல்லை' : 'தவறு'}. சரியான விடை ${answer}.`;
+    return `Your number is right, but the unit is ${unitProblem}. The answer is ${answer}.`;
+  }
+  if (language === 'ta') return isCorrect ? `சரி. விடை ${answer}.` : `சரியில்லை. சரியான விடை ${answer}.`;
+  return isCorrect ? `Correct. The answer is ${answer}.` : `Not quite. The answer is ${answer}.`;
 }
 
 /**
@@ -69,12 +74,14 @@ export function personalFeedback(q: Question, ans: AnswerState | undefined, cont
   if (!fcase) return null;
   const right = fcase === 'right_sure' || fcase === 'right_unsure';
   const confidence = ans.confidence ?? null;
+  const typed = q.numeric && checkNumeric(q.numeric, ans.selectedOptionId);
+  const verdict = (lang: ContentLanguage) => verdictOf(right, q.numeric ? numericText(q.numeric) : q.correctOptionId, lang, typed && typed.valueCorrect ? typed.unitProblem : null);
   if (!content) {
     // Interim feedback (Section 8, "AI down"): the one-line wrong idea per option, approved with the question, in English.
     const wrongIdea = right ? undefined : q.options.find((o) => o.id === ans.selectedOptionId)?.misconceptionTag?.trim() || undefined;
-    return { case: fcase, confidence, language: 'en', source: 'interim', verdict: verdictOf(right, q.correctOptionId, 'en'), ...(wrongIdea ? { wrongIdea } : { interim: q.explanation }), revise: right ? undefined : `Revise ${q.topic}.` };
+    return { case: fcase, confidence, language: 'en', source: 'interim', verdict: verdict('en'), ...(wrongIdea ? { wrongIdea } : { interim: q.explanation }), revise: right ? undefined : `Revise ${q.topic}.` };
   }
-  const out: PersonalFeedback = { case: fcase, confidence, language, source: 'ai', verdict: verdictOf(right, q.correctOptionId, language) };
+  const out: PersonalFeedback = { case: fcase, confidence, language, source: 'ai', verdict: verdict(language) };
   if (right) {
     // Both languages offer the same tip types for a band, so the rotation holds in either one.
     const tip = (ans.tipType && content.tips.find((t) => t.type === ans.tipType)) || content.tips[0];
@@ -84,6 +91,7 @@ export function personalFeedback(q: Question, ans: AnswerState | undefined, cont
   }
   if (fcase === 'wrong_sure') {
     // Built on the wrong idea behind the option they chose (matched by text, so shuffled copies line up).
+    // No option stands for a wrong number, so numeric answers get the explanation from the basics.
     const chosen = q.options.find((o) => o.id === ans.selectedOptionId);
     const w = chosen && content.wrongOptions.find((x) => fingerprintText(x.optionText) === fingerprintText(chosen.text));
     out.explanation = w ? { thinking: w.thinking, idea: w.idea, workedStep: w.workedStep } : { idea: content.basics.idea, workedStep: content.basics.workedStep, buildingBlock: content.basics.buildingBlock };

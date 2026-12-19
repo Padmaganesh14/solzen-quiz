@@ -3,7 +3,7 @@
 Every requirement in *Solzen Quiz Portal Developer Requirements v1.0* with its current status.
 **Done** = implemented and covered by an automated test (named). **Partial** = some of it exists; the gap is stated. **Not started**. Updated at the end of each phase; see [v1-roadmap.md](v1-roadmap.md).
 
-Last updated: Phase 2, slices 2.3a-2.3d and 2.4 (2026-12-19).
+Last updated: Phase 2, slices 2.1-2.4 and 2.6; 2.5 deferred (2026-12-19).
 
 ## §1 Product and roles
 
@@ -11,7 +11,7 @@ Last updated: Phase 2, slices 2.3a-2.3d and 2.4 (2026-12-19).
 |---|---|---|
 | Four roles: Student, Teacher, Management, Solzen super admin | Partial | Roles exist as `student`, `teacher`, `institution`, `admin`; capabilities differ from §1 (management add users ✓, set school targets ✗; super admin settings ✓, concept map ✗) |
 | No coordinator / head-of-department role | Done | Only the four roles exist (`shared/src/schemas/auth.ts`) |
-| Question types: MCQ (4 options), true/false, numeric | Partial | MCQ with 2-6 options only. Phase 2 |
+| Question types: MCQ (4 options), true/false, numeric | **Done** | Four-option MCQ is the default. `true-false.test.ts`; `numeric.test.ts` (matching, units, tolerance, answer check, feedback, no answer leak); client `numeric.test.tsx` |
 | Boards TN State Board, CBSE, ICSE; Classes 6-12 | Not started | No board field; class band read from grade level (Phase 1). Phase 3 |
 | English and Tamil for questions and feedback | Partial | Tamil questions (Read in Tamil) and Tamil feedback: Done (`feedback.test.ts` "Read in Tamil", "serves Tamil feedback"). Tamil interface translation and Tamil OCR: not started |
 | Installable PWA for Android and laptops | Not started | Phase 9 |
@@ -40,7 +40,7 @@ Last updated: Phase 2, slices 2.3a-2.3d and 2.4 (2026-12-19).
 | Topic with board/class/subject/chapter pre-selected | Partial | Topic and subject only. Phases 2-4 |
 | Photos with OCR (English and Tamil), PDF ≤ 20 MB / 50 pages with page range, DOCX, pasted text | **Done** | `materials-pages.test.ts` "accepts a long textbook and reads only the selected pages"; `materials-documents.test.ts` (Word, pasted text, photos, "reads Tamil"); client `quiz-builder-pdf.test.tsx`. Tamil OCR accuracy on real textbook photos: not measured |
 | Same file (SHA-256) reuses extraction | **Done** | `materials-pages.test.ts` "reuses text already extracted from the same file, across schools" |
-| Per question: stem, options, key, concept tag, Bloom level, difficulty, class band, source page | Partial: all except numeric answers (concept is free text until Phase 3) | `question-details.test.ts` "keeps them from the bank to the published version, for teachers only", "drops a detail the AI got wrong…". Accuracy of the labels: not measured. True/false: `true-false.test.ts`. Numeric answers: not built, decisions needed |
+| Per question: stem, options, key, concept tag, Bloom level, difficulty, class band, source page | **Done** (concept is free text until Phase 3) | `question-details.test.ts` "keeps them from the bank to the published version, for teachers only", "drops a detail the AI got wrong…". Accuracy of the labels: not measured. True/false: `true-false.test.ts`. Numeric answers: `numeric.test.ts` |
 | Wrong idea per wrong option, from common errors | Done | `misconceptionTag` (existing; `learning.test.ts`) |
 | Separate AI call solves the question; "Check answer" blocks publish | **Done** | `answer-check.test.ts` "solves AI-written questions… without showing the solver the key", "blocks publishing when the solution differs, until the teacher confirms"; client `answer-check.test.tsx`. Accuracy itself is unmeasured (§11) |
 | Nothing reaches students without teacher approval | **Done** | Quizzes: draft → publish → assign (`quiz-flow.test.ts`). Practice uses approved questions only: `learning.test.ts` "never calls the AI when there are too few", "withholds unapproved AI questions…" |

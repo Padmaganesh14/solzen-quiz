@@ -50,6 +50,7 @@ describe('quiz editor: check answer', () => {
 
   it('shows where the check disagrees and lets the teacher confirm', async () => {
     const second = await renderPage();
+    expect(screen.getByText('Mostly true/false')).toBeTruthy(); // both questions have two options; only a notice
     expect(within(screen.getByRole('article', { name: 'Question 1' })).getByText('Answer checked')).toBeTruthy();
     await userEvent.setup().click(second.getByRole('button', { name: 'Confirm A is correct' }));
     await waitFor(() => expect(second.getByText('Answer confirmed')).toBeTruthy());

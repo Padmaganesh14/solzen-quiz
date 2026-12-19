@@ -66,7 +66,7 @@ export function ExplanationsPage() {
                 {item.reports > 0 && <Badge tone="warning">{item.reports} report{item.reports === 1 ? '' : 's'}</Badge>}
               </div>
               <p className="mt-3 font-medium">{item.number}. {item.question}</p>
-              <p className="mt-1 text-[14px] text-ink-muted">Answer: {item.correctOptionId}. {item.options.find((o) => o.id === item.correctOptionId)?.text}</p>
+              <p className="mt-1 text-[14px] text-ink-muted">Answer: {item.options.length > 1 && `${item.correctOptionId}. `}{item.options.find((o) => o.id === item.correctOptionId)?.text}</p>
               {item.state === 'disputed' && <p className="mt-2 text-[14px] text-danger">The AI solved this question differently from your answer key. Check the key first. If the key is wrong, correct the quiz instead.</p>}
               {item.issues.length > 0 && <ul className="mt-2 list-disc pl-5 text-[13.5px] text-ink-soft">{item.issues.map((x) => <li key={x}>{x}</li>)}</ul>}
               {item.content && (

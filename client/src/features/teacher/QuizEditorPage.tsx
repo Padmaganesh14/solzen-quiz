@@ -5,12 +5,13 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { toast } from 'sonner';
 import { CalendarCheck, Plus, Save, Send } from 'lucide-react';
+import { numericText } from '@portal/shared';
 import { quizSettingsSchema, type AnswerCheckView } from '@portal/shared';
 import { Badge, Button, Card, ConfirmDialog, ErrorState, Input, Modal, MultiSelect, Notice, PageHeader, Select, Skeleton, StatusBadge } from '@/components/ui';
 import { ApiError, api, errorMessage } from '@/lib/api';
 import { formatDateTime, toLocalInput } from '@/lib/format';
 import { useTeacherLookups, type EditableQuestion, type QuizDetail, type QuizSettingsValues } from './api';
-import { blankQuestion, QuestionEditor, questionProblems } from './QuestionEditor';
+import { blankNumericQuestion, blankQuestion, QuestionEditor, questionProblems } from './QuestionEditor';
 import { QuizSettingsFields } from './QuizSettingsFields';
 
 export function AssignModal({ quizId, title, open, onClose }: { quizId: string; title: string; open: boolean; onClose: () => void }) {
@@ -95,7 +96,7 @@ export function QuizEditorPage() {
     refetchInterval: (query) => (query.state.data?.items.some((c) => c.status === 'checking') ? 2000 : false),
   });
   const confirmAnswer = useMutation({
-    mutationFn: (x: EditableQuestion) => api.post(`/teacher/quizzes/${id}/questions/${x.qid}/confirm-answer`, { correctOptionId: x.correctOptionId }),
+    mutationFn: (x: EditableQuestion) => api.post(`/teacher/quizzes/${id}/questions/${x.qid}/confirm-answer`, { correctOptionId: x.correctOptionId, ...(x.numeric ? { numericAnswer: numericText(x.numeric) } : {}) }),
     onSuccess: () => checks.refetch(),
     onError: (e) => toast.error(errorMessage(e)),
   });
@@ -152,6 +153,7 @@ export function QuizEditorPage() {
   if (q.error) return <ErrorState message={errorMessage(q.error)} onRetry={() => q.refetch()} />;
   if (!quiz) return <Skeleton className="h-96" />;
   const readOnly = quiz.status === 'archived';
+  const mostlyTrueFalse = questions.filter((x) => !x.numeric && x.options.length === 2).length * 2 > questions.length;
   const canAssign = quiz.status === 'published' && !quiz.hasUnpublishedChanges && !dirty;
 
   return (
@@ -177,6 +179,8 @@ export function QuizEditorPage() {
       </div>
       {quiz.status === 'published' && <div className="mb-5"><Notice tone="forest">Students already assigned keep the version they were given. Publishing changes creates a new version for future assignments.</Notice></div>}
 
+      {mostlyTrueFalse && <div className="mb-5"><Notice tone="warning" title="Mostly true/false">More than half of these questions are true/false, where a guess is right half the time. Add some multiple-choice or number questions for a clearer picture.</Notice></div>}
+
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_360px]">
         <div className="space-y-4">
           {questions.map((question, i) => (
@@ -201,8 +205,13 @@ export function QuizEditorPage() {
             />
           ))}
           {!readOnly && (
-            <Button variant="secondary" icon={Plus} onClick={() => update([...questions, blankQuestion(questions[0]?.options.length ?? 4, form.getValues('marksPerQuestion') || 1, questions[0]?.topic ?? '')])}>
+            <Button variant="secondary" icon={Plus} onClick={() => update([...questions, blankQuestion(questions.find((x) => x.options.length > 2)?.options.length ?? 4, form.getValues('marksPerQuestion') || 1, questions[0]?.topic ?? '')])}>
               Add question
+            </Button>
+          )}
+          {!readOnly && (
+            <Button variant="ghost" icon={Plus} className="ml-2" onClick={() => update([...questions, blankNumericQuestion(form.getValues('marksPerQuestion') || 1, questions[0]?.topic ?? '')])}>
+              Add number question
             </Button>
           )}
         </div>

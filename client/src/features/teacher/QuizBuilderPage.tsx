@@ -357,11 +357,14 @@ export function QuizBuilderPage() {
               <Input label="Questions" type="number" min={1} max={50} value={questionCount} onChange={(e) => setQuestionCount(Math.max(1, Math.min(50, Number(e.target.value) || 1)))} />
               <Select label="Question type" value={questionType} onChange={(e) => setQuestionType(e.target.value as GenerationRequest['questionType'])}>
                 <option value="mcq_single">Multiple choice</option>
+                <option value="numeric">Number answer</option>
                 <option value="true_false">True or false</option>
               </Select>
-              <Select label="Options each" disabled={questionType === 'true_false'} value={questionType === 'true_false' ? 2 : optionCount} onChange={(e) => setOptionCount(Number(e.target.value))}>
-                {(questionType === 'true_false' ? [2] : [3, 4, 5, 6]).map((n) => <option key={n} value={n}>{n}</option>)}
-              </Select>
+              {questionType !== 'numeric' && (
+                <Select label="Options each" disabled={questionType === 'true_false'} value={questionType === 'true_false' ? 2 : optionCount} onChange={(e) => setOptionCount(Number(e.target.value))}>
+                  {(questionType === 'true_false' ? [2] : [3, 4, 5, 6]).map((n) => <option key={n} value={n}>{n}</option>)}
+                </Select>
+              )}
               <Select label="Written for class" value={classBand} onChange={(e) => setClassBand(e.target.value as ClassBand | '')}>
                 <option value="">Any class</option>
                 {CLASS_BANDS.map((b) => <option key={b} value={b}>Class {b}</option>)}
@@ -408,7 +411,7 @@ export function QuizBuilderPage() {
                 <ul className="mt-2 grid gap-1.5 sm:grid-cols-2">
                   {q.options.map((o) => (
                     <li key={o.id} className={clsx('rounded-md px-3 py-1.5 text-[14px]', o.id === q.correctOptionId ? 'bg-success-50 font-medium text-success' : 'bg-ivory text-ink-soft')}>
-                      {o.id}. {o.text}
+                      {q.numeric ? 'Answer: ' : `${o.id}. `}{o.text}
                     </li>
                   ))}
                 </ul>

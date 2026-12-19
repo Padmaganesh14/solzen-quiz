@@ -3,7 +3,7 @@ import { Router, type Request } from 'express';
 import multer from 'multer';
 import mongoose, { Types } from 'mongoose';
 import { z } from 'zod';
-import { type ClassBand, assignQuizSchema, confirmAnswerSchema, misconceptionQuerySchema, normalizeMisconceptionTag, questionDetails, dailyProblemDateQuerySchema, dailyProblemOverrideSchema, generationRequestSchema, objectIdSchema, questionSchema, quizSettingsSchema, readPagesSchema, pastedTextSchema, feedbackEditSchema, MAX_PDF_MB, MAX_PHOTOS, type GenerationRequest } from '@portal/shared';
+import { type ClassBand, numericText, assignQuizSchema, confirmAnswerSchema, misconceptionQuerySchema, normalizeMisconceptionTag, questionDetails, dailyProblemDateQuerySchema, dailyProblemOverrideSchema, generationRequestSchema, objectIdSchema, questionSchema, quizSettingsSchema, readPagesSchema, pastedTextSchema, feedbackEditSchema, MAX_PDF_MB, MAX_PHOTOS, type GenerationRequest } from '@portal/shared';
 import { AppError, badRequest, conflict, notFound } from '../../lib/errors';
 import { ah, ok } from '../../lib/http';
 import { guard, tenantOf } from '../../middleware/auth';
@@ -488,13 +488,14 @@ teacherRouter.post(
     const q = quiz.questions.find((x) => x.qid === req.params.qid);
     if (!q) throw notFound('Question not found');
     const changed = 'This question has changed. Reload the quiz and check it again.';
-    if (q.correctOptionId !== req.body.correctOptionId) throw conflict(changed);
+    const answer = q.numeric ? numericText(q.numeric) : q.correctOptionId;
+    if (q.correctOptionId !== req.body.correctOptionId || (q.numeric && req.body.numericAnswer !== answer)) throw conflict(changed);
     const set = await Quiz.updateOne(
       { _id: quiz._id, questions: { $elemMatch: { qid: q.qid, questionHash: q.questionHash, correctOptionId: q.correctOptionId } } },
       { $set: { 'questions.$.answerConfirmedFor': questionFingerprint(q as unknown as CheckableQuestion) } },
     );
     if (!set.matchedCount) throw conflict(changed);
-    await audit(req, { action: 'quiz.answer_confirmed', targetType: 'Quiz', targetId: quiz._id, summary: `Confirmed answer ${q.correctOptionId} for question ${quiz.questions.indexOf(q) + 1} of ${quiz.title}` });
+    await audit(req, { action: 'quiz.answer_confirmed', targetType: 'Quiz', targetId: quiz._id, summary: `Confirmed answer ${answer} for question ${quiz.questions.indexOf(q) + 1} of ${quiz.title}` });
     ok(res, { qid: q.qid, status: 'confirmed' });
   }),
 );
@@ -567,6 +568,7 @@ teacherRouter.post(
         request: request?.source.method === 'pdf' ? request : undefined,
         classBand: (target.classBand as ClassBand | null | undefined) ?? request?.classBand,
         trueFalse: request?.questionType === 'true_false' && target.options.length === 2,
+        numeric: Boolean(target.numeric),
       },
       req.requestId ?? crypto.randomUUID(),
     );
@@ -864,7 +866,7 @@ teacherRouter.get(
         correctOptionId: q.correctOptionId,
         responses: qa.length,
         correctRate: qa.length ? (correct / qa.length) * 100 : null,
-        commonWrongOption: topWrong ? { id: topWrong[0], text: q.options.find((o) => o.id === topWrong[0])?.text, count: topWrong[1] } : null,
+        commonWrongOption: topWrong ? q.numeric ? { id: '', text: topWrong[0], count: topWrong[1] } : { id: topWrong[0], text: q.options.find((o) => o.id === topWrong[0])?.text, count: topWrong[1] } : null,
       };
     });
     const topicMap = new Map<string, { correct: number; total: number }>();

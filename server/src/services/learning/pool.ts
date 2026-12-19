@@ -50,6 +50,8 @@ export async function bankPool(opts: { institutionId: Id; subjectIds: Id[]; subj
     },
     { $sort: { createdAt: -1 } },
     { $unwind: '$questions' },
+    // Practice, reviews and flashcards work with options to choose from; numeric questions are used in quizzes only.
+    { $match: { 'questions.numeric': null } },
     ...(opts.search ? [{ $match: { 'questions.question': { $regex: escapeRegex(opts.search), $options: 'i' } } }] : []),
     { $group: { _id: '$questions.questionHash', versionId: { $first: '$_id' }, subjectName: { $first: '$subjectName' }, q: { $first: '$questions' } } },
     ...(opts.excludeHashes?.length ? [{ $match: { _id: { $nin: opts.excludeHashes } } }] : []),

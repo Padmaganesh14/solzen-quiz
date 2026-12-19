@@ -314,7 +314,12 @@ export function StudentResultPage() {
             <li key={qq.qid} className="surface p-5">
               <p className="text-[12.5px] text-ink-muted">Question {i + 1} · {qq.topic}</p>
               <p className="mt-1 font-medium">{qq.question}</p>
-              <ul className="mt-3 space-y-1.5">
+              {qq.numeric && (
+                <p className={clsx('mt-3 rounded-lg px-3 py-2 text-[14px]', qq.feedback?.isCorrect ? 'bg-success-50 text-success' : qq.selectedOptionId ? 'bg-danger-50 text-danger' : 'bg-ivory text-ink-soft')}>
+                  Your answer: <strong>{qq.selectedOptionId ?? 'none'}</strong>
+                </p>
+              )}
+              <ul className="mt-3 space-y-1.5 empty:hidden">
                 {qq.options.map((o) => {
                   const mine = qq.selectedOptionId === o.id;
                   const correct = qq.feedback?.correctOptionId === o.id;

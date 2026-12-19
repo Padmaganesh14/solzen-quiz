@@ -60,6 +60,7 @@ export function validateQuestions(raw: RawQuestion[], opts: { optionCount: numbe
         bloomLevel: BLOOM_LEVELS.find((b) => b === r.bloomLevel),
         classBand: opts.classBand,
         sourcePage: opts.pages?.find((n) => n === r.sourcePage),
+        numeric: r.numeric,
       }),
     });
     if (!parsed.success) {
@@ -115,7 +116,7 @@ export interface Prepared {
 }
 
 export async function prepare(asked: GenerationRequest, actor: Actor): Promise<Prepared> {
-  const request: GenerationRequest = asked.questionType === 'true_false' ? { ...asked, optionCount: 2 } : asked;
+  const request: GenerationRequest = asked.questionType === 'true_false' ? { ...asked, optionCount: 2 } : asked.questionType === 'numeric' ? { ...asked, optionCount: 1 } : asked;
   const settings = await getSettings();
   const gen = generator();
   let sourceText: string | undefined;
@@ -347,6 +348,7 @@ async function resolveQuestionSet(prepared: Prepared, actor: Actor, correlationI
           mix: prepared.mix,
           optionCount: r.optionCount,
           trueFalse: r.questionType === 'true_false',
+          numeric: r.questionType === 'numeric',
           topics: prepared.topics,
           count: r.questionCount,
           sourceText: prepared.sourceText,
@@ -419,7 +421,7 @@ export async function sweepStaleJobs() {
 /** Generates one replacement question (not cached: the teacher explicitly wants something new). */
 export async function regenerateOne(
   actor: Actor,
-  input: { subject: string; language: string; difficulty: Difficulty; optionCount: number; topic: string; existingHashes: string[]; avoid: string[]; request?: GenerationRequest; classBand?: ClassBand; trueFalse?: boolean },
+  input: { subject: string; language: string; difficulty: Difficulty; optionCount: number; topic: string; existingHashes: string[]; avoid: string[]; request?: GenerationRequest; classBand?: ClassBand; trueFalse?: boolean; numeric?: boolean },
   correlationId: string,
 ) {
   if (!generator().configured) throw serviceUnavailable('AI question generation is not configured.');
@@ -436,7 +438,7 @@ export async function regenerateOne(
   }
   try {
     const result = await generateValidated(
-      { subject: input.subject, language: input.language, difficulty: input.difficulty, optionCount: input.optionCount, trueFalse: input.trueFalse, topics: [{ name: input.topic, count: 1 }], count: 1, sourceText, pages, classBand: input.classBand, avoid: input.avoid.slice(0, 40) },
+      { subject: input.subject, language: input.language, difficulty: input.difficulty, optionCount: input.optionCount, trueFalse: input.trueFalse, numeric: input.numeric, topics: [{ name: input.topic, count: 1 }], count: 1, sourceText, pages, classBand: input.classBand, avoid: input.avoid.slice(0, 40) },
       new Set(input.existingHashes),
     );
     const [id] = await persistQuestions(result.questions, scope, scope === 'global' ? null : actor.institutionId, { subject: input.subject, language: input.language });

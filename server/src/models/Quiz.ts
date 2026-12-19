@@ -1,5 +1,6 @@
 import { Schema, model, type InferSchemaType, type Types } from 'mongoose';
 import { BLOOM_LEVELS, CLASS_BANDS, CONFIDENCE_LEVELS, CONTENT_LANGUAGES, DIFFICULTIES, FEEDBACK_CASES, NAVIGATION_POLICIES, OPTION_IDS, QUIZ_DIFFICULTIES, RECOVERY_POLICIES, SUBMISSION_REASONS, TIP_TYPES, VIOLATION_POLICIES, VIOLATION_TYPES } from '@portal/shared';
+import { numericField } from './numericField';
 
 // `misconceptionTag` labels what a wrong option represents. Students see only the one behind their own wrong answer, as interim feedback after submitting.
 const optionSchema = new Schema({ id: { type: String, enum: OPTION_IDS, required: true }, text: { type: String, required: true }, misconceptionTag: { type: String, maxlength: 80 } }, { _id: false });
@@ -22,6 +23,7 @@ export const quizQuestionSchema = new Schema(
     bloomLevel: { type: String, enum: BLOOM_LEVELS },
     classBand: { type: String, enum: CLASS_BANDS },
     sourcePage: Number,
+    numeric: numericField,
     /** Fingerprint of the question and answer the teacher confirmed ("Check answer"). Any edit changes the fingerprint, so it lapses. */
     answerConfirmedFor: { type: String },
   },
@@ -194,6 +196,7 @@ const studentAnswerSchema = new Schema(
     quizId: { type: Schema.Types.ObjectId, ref: 'Quiz', required: true },
     qid: { type: String, required: true },
     topic: String,
+    /** The chosen option's id or, for a numeric question, the answer as typed. */
     selectedOptionId: { type: String, default: null },
     /** Locked answers (immediate-feedback mode) cannot be changed. */
     locked: { type: Boolean, default: false },

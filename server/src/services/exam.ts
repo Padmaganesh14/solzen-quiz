@@ -7,7 +7,7 @@
  * student (a recorded violation, an earlier end); they can never extend time or change marks.
  */
 import { Types } from 'mongoose';
-import { feedbackCaseOf, feedbackModeOf, type Confidence, type ContentLanguage, type NavigationPolicy, type RecoveryPolicy, type SubmissionReason, type ViolationInput, type ViolationPolicy, type ViolationResponse, type ViolationType } from '@portal/shared';
+import { checkNumeric, feedbackCaseOf, feedbackModeOf, numericText, readNumericAnswer, type Confidence, type ContentLanguage, type NavigationPolicy, type RecoveryPolicy, type SubmissionReason, type ViolationInput, type ViolationPolicy, type ViolationResponse, type ViolationType } from '@portal/shared';
 import { AppError, badRequest, conflict, forbidden, isDuplicateKeyError, notFound } from '../lib/errors';
 import { randomToken, safeEqual, sha256 } from '../lib/crypto';
 import { logger } from '../lib/logger';
@@ -18,7 +18,7 @@ import { notify } from './notify';
 import { loadFeedback, servable, type VersionQuestion } from './feedback/service';
 import { assignTips, personalFeedback, type AnswerState } from './feedback/view';
 import { fingerprintText } from './ai/fingerprint';
-import { feedbackPolicy, gradeAnswer, gradeAttempt } from './grading';
+import { feedbackPolicy, gradeAnswer, gradeAttempt, isRight } from './grading';
 import { onAttemptGradedLearning } from './learning';
 import { onAttemptGraded } from './gamification';
 
@@ -314,7 +314,8 @@ export async function saveAnswer(attempt: Attempt, v: Version, body: { questionI
   const q = v.questions[i];
   if (examPolicyOf(v).navigationPolicy === 'sequential' && i !== attempt.currentIndex) throw new AppError(409, 'QUESTION_CLOSED', 'This question can no longer be changed.');
   const selected = body.selectedOptionId;
-  if (selected && !q.options.some((o) => o.id === selected)) throw badRequest('Unknown option');
+  if (selected && q.numeric && !readNumericAnswer(selected)) throw badRequest('Enter a number, such as 12.5 or 3/4');
+  if (selected && !q.numeric && !q.options.some((o) => o.id === selected)) throw badRequest('Unknown option');
   const lock = v.immediateFeedback && Boolean(body.lock);
   if (lock && !selected) throw badRequest('Choose an answer before checking it');
   if (body.confidence && !selected) throw badRequest('Choose an answer before saying how sure you are');
@@ -416,13 +417,19 @@ export async function recordViolation(attempt: Attempt, v: Version, input: Viola
 
 /* ---------------------------------- Views ---------------------------------- */
 
+/** Set when the number is right and only the unit is not. */
+function unitOnlyProblem(spec: NonNullable<Version['questions'][number]['numeric']>, text: string) {
+  const r = checkNumeric(spec, text);
+  return r.valueCorrect ? r.unitProblem : null;
+}
+
 /** Builds the per-question view, revealing correctness, answers and explanations only as the policy allows. */
 export function questionView(v: Version, q: Version['questions'][number], ans: AnswerRow | undefined, submitted: boolean) {
   const policy = feedbackPolicy({ immediateFeedback: v.immediateFeedback, showCorrectAnswers: v.showCorrectAnswers, submitted, locked: Boolean(ans?.locked) });
   const selected = ans?.selectedOptionId ?? null;
-  const isCorrect = selected ? selected === q.correctOptionId : null;
-  // misconceptionTag is teacher-only, so options are rebuilt field by field.
-  const base = { qid: q.qid, question: q.question, options: q.options.map((o) => ({ id: o.id, text: o.text })), topic: q.topic, marks: q.marks, selectedOptionId: selected, locked: Boolean(ans?.locked), markedForReview: Boolean(ans?.markedForReview), confidence: ans?.confidence ?? null, language: ans?.language ?? 'en', timeMs: ans?.timeMs ?? null };
+  const isCorrect = selected ? isRight(q, selected) : null;
+  // misconceptionTag is teacher-only, so options are rebuilt field by field. The only option of a numeric question is its answer, so it is never sent.
+  const base = { qid: q.qid, question: q.question, options: q.numeric ? [] : q.options.map((o) => ({ id: o.id, text: o.text })), ...(q.numeric ? { numeric: { unit: q.numeric.unit ?? undefined, unitRequired: Boolean(q.numeric.unitRequired) } } : {}), topic: q.topic, marks: q.marks, selectedOptionId: selected, locked: Boolean(ans?.locked), markedForReview: Boolean(ans?.markedForReview), confidence: ans?.confidence ?? null, language: ans?.language ?? 'en', timeMs: ans?.timeMs ?? null };
   if (!policy.showCorrectness) return base;
   return {
     ...base,
@@ -430,6 +437,7 @@ export function questionView(v: Version, q: Version['questions'][number], ans: A
       isCorrect,
       marksAwarded: isCorrect === null ? 0 : isCorrect ? q.marks : -Math.abs(v.negativeMarking),
       correctOptionId: policy.showCorrectAnswer ? q.correctOptionId : undefined,
+      ...(q.numeric && policy.showCorrectAnswer ? { correctAnswer: numericText(q.numeric), unitProblem: selected ? unitOnlyProblem(q.numeric, selected) : null } : {}),
       // SCORE_ONLY never explains; INSTANT keeps explaining correct answers as before.
       explanation: policy.showCorrectAnswer || (isCorrect && v.immediateFeedback) ? q.explanation : undefined,
     },
@@ -554,6 +562,10 @@ export async function translationsView(attempt: Attempt, v: Version, language: C
     const c = servable(f && { ...f, hidden: false });
     if (!c?.translation.question) continue;
     // Matched like the cache key, so a reused question written with other spacing or case still lines up.
+    if (q.numeric) {
+      items[q.qid] = { question: c.translation.question, options: [] };
+      continue;
+    }
     const byText = new Map(c.translation.options.map((o) => [fingerprintText(o.sourceText), o.text]));
     if (q.options.some((o) => !byText.get(fingerprintText(o.text)))) continue;
     items[q.qid] = { question: c.translation.question, options: q.options.map((o) => ({ id: o.id, text: byText.get(fingerprintText(o.text))! })) };

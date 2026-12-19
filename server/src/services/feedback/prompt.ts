@@ -66,20 +66,26 @@ export function buildFeedbackPrompt(p: FeedbackParams) {
   const rules = BAND_RULES[p.band];
   const guide = BAND_GUIDE[p.band];
   const tamil = p.language === 'ta';
+  // The single option of a numeric question is its answer.
+  const numeric = p.options.length === 1;
   const system = [
-    `You write feedback for Class ${p.band} students in India (Tamil Nadu State Board first, also CBSE and ICSE) after they answer one multiple-choice question.`,
+    `You write feedback for Class ${p.band} students in India (Tamil Nadu State Board first, also CBSE and ICSE) after they answer one ${numeric ? 'question by typing a number' : 'multiple-choice question'}.`,
     tamil
       ? 'Write every student-facing field in Tamil, authored naturally for Tamil-medium students. Do not translate English word for word. Keep numbers, symbols, formulas and units as they are.'
       : 'Write every student-facing field in clear, simple English.',
     `Class band ${p.band}: aim: ${guide.aim}. Start with ${guide.startsWith}. Order: ${guide.order}. Worked example: ${guide.solved}. Tips favoured: ${guide.tips}.`,
     'Fields:',
-    '- solvedAnswerText: solve the question yourself first, then copy the text of the option you believe is correct exactly as given (in the original language).',
-    tamil
+    numeric
+      ? '- solvedAnswerText: solve the question yourself first, then give only your number with its unit, rounded the way the answer key is written.'
+      : '- solvedAnswerText: solve the question yourself first, then copy the text of the option you believe is correct exactly as given (in the original language).',
+    numeric
+      ? `- translation: the question ${tamil ? 'translated faithfully into Tamil' : 'unchanged'}, with an empty list of options. Do not hint at the answer.`
+      : tamil
       ? '- translation: the question and every option translated faithfully into Tamil, with the same option ids. Do not hint at the answer.'
       : '- translation: copy the question and options unchanged, with the same option ids.',
     `- tips: exactly 3 tips for a student who answered correctly, one of each type: ${BAND_TIP_TYPES[p.band].join(', ')}. One sentence each. Praise names the method, never the child.`,
     '- whyRight: 2 or 3 short steps explaining why the correct answer is right.',
-    '- wrongOptions: one entry for every wrong option id, built on the wrong idea behind that option. yourThinking: what choosing it assumed. theIdea: the correct concept. workedStep: one short solved example.',
+    numeric ? '- wrongOptions: an empty list. The student typed a number, so basics must suit any wrong answer.' : '- wrongOptions: one entry for every wrong option id, built on the wrong idea behind that option. yourThinking: what choosing it assumed. theIdea: the correct concept. workedStep: one short solved example.',
     '- basics: for a student who guessed wrong: a simpler explanation from the basics (theIdea), one worked example (workedStep), and the building block to revise (buildingBlock, a short phrase).',
     '- checkQuestion: one new multiple-choice question on the same idea with options A-D, one correct option and a one-sentence explanation.',
     '- revise: what to revise next, in one short sentence.',
@@ -93,9 +99,9 @@ export function buildFeedbackPrompt(p: FeedbackParams) {
     `Topic: ${p.topic}`,
     '<question>',
     p.question,
-    ...p.options.map((o) => `${o.id}. ${o.text}${o.id !== p.correctOptionId && o.wrongIdea ? `   [wrong idea: ${o.wrongIdea}]` : ''}`),
+    ...(numeric ? [] : p.options).map((o) => `${o.id}. ${o.text}${o.id !== p.correctOptionId && o.wrongIdea ? `   [wrong idea: ${o.wrongIdea}]` : ''}`),
     '</question>',
-    `Answer key: ${p.correctOptionId}. ${correct?.text ?? ''}`,
+    `Answer key: ${numeric ? '' : `${p.correctOptionId}. `}${correct?.text ?? ''}`,
     p.retryIssues?.length ? `Your previous answer had these problems; fix them:\n${p.retryIssues.map((i) => `- ${i}`).join('\n')}` : '',
   ]
     .filter(Boolean)

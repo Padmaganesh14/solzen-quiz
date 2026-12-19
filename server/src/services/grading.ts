@@ -3,9 +3,12 @@
  * Pure functions: no AI calls and no trust in client-supplied scores.
  */
 
+import { checkNumeric, type NumericSpec } from '@portal/shared';
+
 export interface KeyedQuestion {
   qid: string;
   correctOptionId: string;
+  numeric?: NumericSpec | null;
   marks: number;
   topic: string;
 }
@@ -17,9 +20,12 @@ export interface GradedAnswer {
   marksAwarded: number;
 }
 
+/** Whether an answer is right: the keyed option or, for a numeric question, the number (and its unit). */
+export const isRight = (q: Pick<KeyedQuestion, 'correctOptionId' | 'numeric'>, selected: string) => (q.numeric ? checkNumeric(q.numeric, selected).isCorrect : selected === q.correctOptionId);
+
 export function gradeAnswer(q: KeyedQuestion, selected: string | null | undefined, negativeMarking: number): GradedAnswer {
   if (!selected) return { qid: q.qid, selectedOptionId: null, isCorrect: null, marksAwarded: 0 };
-  const isCorrect = selected === q.correctOptionId;
+  const isCorrect = isRight(q, selected);
   return { qid: q.qid, selectedOptionId: selected, isCorrect, marksAwarded: isCorrect ? q.marks : -Math.abs(negativeMarking) };
 }
 

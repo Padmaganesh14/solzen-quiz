@@ -499,7 +499,7 @@ export function TeacherAnalyticsPage() {
                     {d.frequentlyMissed.map((q) => (
                       <li key={q.qid} className="py-3 text-[14px]">
                         <p><span className="font-semibold">Q{q.number}.</span> {q.question}</p>
-                        <p className="mt-1 text-[12.5px] text-ink-muted">{q.topic} · {pct(q.correctRate)} correct{q.commonWrongOption ? ` · most chose ${q.commonWrongOption.id} (“${q.commonWrongOption.text}”) ×${q.commonWrongOption.count}` : ''}</p>
+                        <p className="mt-1 text-[12.5px] text-ink-muted">{q.topic} · {pct(q.correctRate)} correct{q.commonWrongOption ? ` · ${q.commonWrongOption.id ? `most chose ${q.commonWrongOption.id} (“${q.commonWrongOption.text}”)` : `most common wrong answer “${q.commonWrongOption.text}”`} ×${q.commonWrongOption.count}` : ''}</p>
                       </li>
                     ))}
                   </ul>

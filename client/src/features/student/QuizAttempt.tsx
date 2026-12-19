@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import clsx from 'clsx';
 import { AlertTriangle, Bookmark, CheckCircle2, ChevronLeft, ChevronRight, Clock, CloudOff, Loader2, Maximize, ShieldAlert, XCircle } from 'lucide-react';
-import type { Confidence, ContentLanguage, FeedbackMode, NavigationPolicy, RecoveryPolicy, Rewards, ViolationPolicy, ViolationResponse, ViolationType } from '@portal/shared';
+import { MAX_NUMERIC_ANSWER, readNumericAnswer, unitHint, type Confidence, ContentLanguage, FeedbackMode, NavigationPolicy, RecoveryPolicy, Rewards, ViolationPolicy, ViolationResponse, ViolationType } from '@portal/shared';
 import { Button, ConfirmDialog, ErrorState, Modal, Notice, Skeleton } from '@/components/ui';
 import { ApiError, api, errorMessage } from '@/lib/api';
 import { showRewards } from './gamification';
@@ -16,6 +16,9 @@ export interface Feedback {
   marksAwarded: number;
   correctOptionId?: string;
   explanation?: string;
+  /** Numeric questions: the right number with its unit. */
+  correctAnswer?: string;
+  unitProblem?: 'missing' | 'wrong' | null;
 }
 export interface AttemptQuestion {
   qid: string;
@@ -23,7 +26,10 @@ export interface AttemptQuestion {
   options: Array<{ id: string; text: string }>;
   topic: string;
   marks: number;
+  /** The chosen option or, for a numeric question, what the student typed. */
   selectedOptionId: string | null;
+  /** Numeric questions have no options; the student types the answer. */
+  numeric?: { unit?: string; unitRequired: boolean };
   locked: boolean;
   markedForReview?: boolean;
   /** Sure / Not sure / Guessed, as saved on the server. */
@@ -71,10 +77,51 @@ export function FeedbackPanel({ q, feedback }: { q: AttemptQuestion; feedback: F
       </p>
       {!feedback.isCorrect && feedback.correctOptionId && (
         <p className="mt-1 text-ink">
-          Correct answer: <strong>{feedback.correctOptionId}. {correctText}</strong>
+          Correct answer: <strong>{feedback.correctAnswer ?? `${feedback.correctOptionId}. ${correctText}`}</strong>
         </p>
       )}
+      {feedback.unitProblem && <p className="mt-1 text-ink">Your number is right, but the unit is {feedback.unitProblem}.</p>}
       {feedback.explanation && <p className="mt-1.5 text-ink-soft">{feedback.explanation}</p>}
+    </div>
+  );
+}
+
+/** A typed number. Saved whenever it can be read; text that is not a number is not an answer. */
+function NumberAnswer({ q, onAnswer, disabled, labelledBy }: { q: AttemptQuestion; onAnswer: (text: string | null) => void; disabled: boolean; labelledBy: string }) {
+  const { unit, unitRequired } = q.numeric!;
+  const [text, setText] = useState(q.selectedOptionId ?? '');
+  const focused = useRef(false);
+  // The saved answer can change elsewhere (a resumed page); never while the student is typing.
+  useEffect(() => {
+    if (!focused.current) setText((t) => q.selectedOptionId ?? (readNumericAnswer(t) ? '' : t));
+  }, [q.selectedOptionId]);
+  const read = readNumericAnswer(text);
+  const problem = !text.trim() ? '' : !read ? 'Enter a number, such as 12.5 or 3/4. This is not saved yet.' : unit && unitRequired && !read.unit ? `Add the unit, for example ${text.trim()} ${unit}.` : '';
+  return (
+    <div className="mt-4">
+      <div className="flex max-w-sm items-center gap-3">
+        <input
+          className="input text-[17px]"
+          aria-labelledby={labelledBy}
+          aria-describedby={`hint-${q.qid}`}
+          aria-invalid={Boolean(problem)}
+          autoComplete="off"
+          maxLength={MAX_NUMERIC_ANSWER}
+          placeholder="Your answer"
+          value={text}
+          disabled={disabled}
+          onFocus={() => { focused.current = true; }}
+          onBlur={() => { focused.current = false; }}
+          onChange={(e) => {
+            const next = e.target.value;
+            setText(next);
+            const answer = readNumericAnswer(next) ? next.trim() : null;
+            if (answer !== q.selectedOptionId) onAnswer(answer);
+          }}
+        />
+        {unit && <span className="shrink-0 text-[16px] font-medium text-ink-soft">{unit}</span>}
+      </div>
+      <p id={`hint-${q.qid}`} role="status" className={clsx('mt-1.5 text-[13px]', problem ? 'text-danger' : 'text-ink-muted')}>{problem || unitHint({ unit, unitRequired })}</p>
     </div>
   );
 }
@@ -292,7 +339,7 @@ function ExamRunner({ view, reload }: { view: AttemptView & { receivedAt: number
     };
   }, [saver]);
 
-  const select = (q: AttemptQuestion, optionId: string) => {
+  const select = (q: AttemptQuestion, optionId: string | null) => {
     if (q.locked || finished.current || sessionLost) return;
     // A new answer asks again how sure the student is.
     setQuestions((list) => list.map((x) => (x.qid === q.qid ? { ...x, selectedOptionId: optionId, confidence: null } : x)));
@@ -528,7 +575,7 @@ function ExamRunner({ view, reload }: { view: AttemptView & { receivedAt: number
         </div>
         {tamilMissing && <p className="mb-2 text-[13px] text-ink-muted" role="status">{tamilPendingText}</p>}
         <h2 id={`qt-${q.qid}`} className="text-[17px] font-medium leading-snug sm:text-[18px]" {...langProps(textLang)}>{display.question}</h2>
-        <div {...langProps(textLang)}><OptionList q={display} name={`q-${q.qid}`} disabled={frozen} onSelect={(id) => select(q, id)} /></div>
+        {q.numeric ? <NumberAnswer q={q} labelledBy={`qt-${q.qid}`} disabled={frozen} onAnswer={(text) => select(q, text)} /> : <div {...langProps(textLang)}><OptionList q={display} name={`q-${q.qid}`} disabled={frozen} onSelect={(id) => select(q, id)} /></div>}
         {q.selectedOptionId && !q.feedback && <ConfidencePicker value={q.confidence} onChange={(c) => chooseConfidence(q, c)} disabled={frozen} lang={textLang} name={`conf-${q.qid}`} />}
         {q.feedback && <FeedbackPanel q={q} feedback={q.feedback} />}
         <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
