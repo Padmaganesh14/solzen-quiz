@@ -45,7 +45,8 @@ export async function recordMiss(institutionId: Id, studentId: Id, q: Snapshot, 
     const next = sm2(existing, S.qualityWrong);
     await ReviewItem.updateOne(
       { _id: existing._id, rev: existing.rev },
-      { $set: { ...next, dueDay: addDays(today, S.firstReviewDays), lastEventKey: eventKey }, $inc: { lapses: 1, rev: 1 } },
+      // Missed in a published quiz: the stored copy becomes the teacher-approved one.
+      { $set: { ...next, ...(q.quizVersionId ? snapshotOf(q) : {}), dueDay: addDays(today, S.firstReviewDays), lastEventKey: eventKey }, $inc: { lapses: 1, rev: 1 } },
     );
     return;
   }
@@ -86,11 +87,17 @@ const reviewView = (r: ReviewItemDoc): ReviewItemView => ({
   intervalDays: r.intervalDays,
 });
 
-/** Items whose source quiz is still open for one of the student's classes are held back. */
+/**
+ * Older releases could give students AI questions no teacher had approved; those items carry a
+ * `bankQuestionId`. They are kept but never served, until the question appears in a published quiz.
+ */
+const APPROVED = { bankQuestionId: null };
+
+/** Items whose source quiz is still open for one of the student's classes, and unapproved ones, are held back. */
 async function lockFilter(institutionId: Id, studentId: Id) {
   const { classIds } = await studentScope(institutionId, studentId);
   const locked = await lockedVersionIds(institutionId, classIds);
-  return locked.length ? { quizVersionId: { $nin: locked } } : {};
+  return { ...APPROVED, ...(locked.length ? { quizVersionId: { $nin: locked } } : {}) };
 }
 
 export async function dueReviews(institutionId: Id, studentId: Id) {
@@ -99,7 +106,7 @@ export async function dueReviews(institutionId: Id, studentId: Id) {
   const [items, total, upcoming] = await Promise.all([
     ReviewItem.find(filter).sort({ dueDay: 1, _id: 1 }).limit(S.maxDueItems).lean(),
     ReviewItem.countDocuments(filter),
-    ReviewItem.countDocuments({ institutionId, studentId, dueDay: { $gt: today, $lte: addDays(today, 7) } }),
+    ReviewItem.countDocuments({ institutionId, studentId, ...APPROVED, dueDay: { $gt: today, $lte: addDays(today, 7) } }),
   ]);
   return { today, total, upcoming, items: (items as ReviewItemDoc[]).map(reviewView) };
 }

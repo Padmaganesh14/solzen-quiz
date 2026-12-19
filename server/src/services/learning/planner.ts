@@ -66,7 +66,7 @@ export async function studyPlanFor(institutionId: Id, studentId: Id) {
   const [assignments, rows, reviews, recentWrong] = await Promise.all([
     QuizAssignment.find({ institutionId, studentIds: studentId, closedAt: null, dueAt: { $gt: now }, startAt: { $lte: horizon } }).select('title dueAt').lean(),
     masteryFor(institutionId, studentId),
-    ReviewItem.find({ institutionId, studentId, dueDay: { $lte: addDays(today, LEARNING.planner.days - 1) } }).select('dueDay').lean(),
+    ReviewItem.find({ institutionId, studentId, bankQuestionId: null, dueDay: { $lte: addDays(today, LEARNING.planner.days - 1) } }).select('dueDay').lean(),
     ReviewItem.exists({ institutionId, studentId, updatedAt: { $gte: new Date(now.getTime() - LEARNING.revision.defaultDays * 86_400_000) }, lapses: { $gte: 0 } }),
   ]);
   const done = new Set((await QuizAttempt.find({ institutionId, studentId, status: 'submitted', assignmentId: { $in: assignments.map((a) => a._id) } }).distinct('assignmentId')).map(String));

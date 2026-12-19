@@ -20,7 +20,7 @@ export interface AnswerState {
 
 interface Question {
   qid: string;
-  options: Array<{ id: string; text: string }>;
+  options: Array<{ id: string; text: string; misconceptionTag?: string | null }>;
   correctOptionId: string;
   explanation: string;
   topic: string;
@@ -31,13 +31,15 @@ export interface PersonalFeedback {
   confidence: Confidence | null;
   /** Language of the text below; English when Tamil content isn't ready. */
   language: ContentLanguage;
-  /** `ai`: personalised content. `interim`: the teacher-approved explanation, until content is ready. */
+  /** `ai`: personalised content. `interim`: the wrong idea behind the chosen option, until content is ready. */
   source: 'ai' | 'interim';
   verdict: string;
   tip?: { type: TipType; text: string };
   whyRight?: string[];
   explanation?: { thinking?: string; idea: string; workedStep: string; buildingBlock?: string };
-  /** The teacher-approved explanation (interim feedback). */
+  /** Interim feedback: the one-line wrong idea behind the chosen option. */
+  wrongIdea?: string;
+  /** Interim feedback when there is no wrong idea to show (right answers, unlabelled options): the approved explanation. */
   interim?: string;
   revise?: string;
   check?: {
@@ -66,8 +68,9 @@ export function personalFeedback(q: Question, ans: AnswerState | undefined, cont
   const right = fcase === 'right_sure' || fcase === 'right_unsure';
   const confidence = ans.confidence ?? null;
   if (!content) {
-    // Interim feedback (Section 8, "AI down"): the explanation the teacher approved for this question, in English.
-    return { case: fcase, confidence, language: 'en', source: 'interim', verdict: verdictOf(right, q.correctOptionId, 'en'), interim: q.explanation, revise: right ? undefined : `Revise ${q.topic}.` };
+    // Interim feedback (Section 8, "AI down"): the one-line wrong idea per option, approved with the question, in English.
+    const wrongIdea = right ? undefined : q.options.find((o) => o.id === ans.selectedOptionId)?.misconceptionTag?.trim() || undefined;
+    return { case: fcase, confidence, language: 'en', source: 'interim', verdict: verdictOf(right, q.correctOptionId, 'en'), ...(wrongIdea ? { wrongIdea } : { interim: q.explanation }), revise: right ? undefined : `Revise ${q.topic}.` };
   }
   const out: PersonalFeedback = { case: fcase, confidence, language, source: 'ai', verdict: verdictOf(right, q.correctOptionId, language) };
   if (right) {

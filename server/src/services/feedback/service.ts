@@ -26,14 +26,14 @@ type Id = Types.ObjectId;
 
 /** Renewed before every provider call, so only an owner that has crashed is ever taken over. */
 export const FEEDBACK_LOCK_MS = 10 * 60_000;
-/** Provider attempts per generation (Section 8: "retry 3 times"). */
-export const PROVIDER_ATTEMPTS = 3;
+/** The first call plus 3 retries (Section 8: "retry 3 times"). */
+export const PROVIDER_ATTEMPTS = 1 + 3;
 /** Sweeper back-off after a failed build round: 5 min, 10 min, 20 min … capped at 6 h. Retries never stop. */
 const retryDelayMs = (failures: number) => Math.min(6 * 3600_000, 5 * 60_000 * 2 ** Math.max(0, failures - 1));
 /** Concurrent AI calls per build. */
 const BUILD_CONCURRENCY = 3;
 
-let backoffMs = [1000, 3000];
+let backoffMs = [1000, 3000, 9000];
 /** Test hook: delays between provider attempts. */
 export function setProviderBackoff(ms: number[]) {
   backoffMs = ms;

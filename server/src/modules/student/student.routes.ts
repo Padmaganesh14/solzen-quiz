@@ -455,7 +455,7 @@ studentRouter.post(
   validate(startRevisionSchema),
   ah(async (req, res) => {
     const ctx = tenantOf(req);
-    const s = await startRevision(ctx.institutionId, ctx.userId, req.body, req.requestId ?? 'revision');
+    const s = await startRevision(ctx.institutionId, ctx.userId, req.body);
     await audit(req, { action: 'practice.revision_started', targetType: 'PracticeSession', targetId: s._id, summary: 'Started revision from mistakes' });
     ok(res, { id: s._id.toString() }, 201);
   }),

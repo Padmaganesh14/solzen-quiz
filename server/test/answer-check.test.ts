@@ -76,7 +76,7 @@ describe('independent answer check', () => {
 
   it('asks the teacher to confirm when the AI is down, and checks again on the next publish', async () => {
     const { mock, teacher, id } = await setup((m) => (m.solveFailNext = 1000));
-    expect(mock.solveCalls).toBe(3); // three tries
+    expect(mock.solveCalls).toBe(4); // the first call and 3 retries
     expect((await checksOf(teacher, id)).every((c: { status: string }) => c.status === 'failed')).toBe(true);
     expect((await publish(teacher, id).expect(409)).body.error.message).toMatch(/couldn’t check the answer to questions 1, 2, 3, 4/);
     mock.solveFailNext = 0;

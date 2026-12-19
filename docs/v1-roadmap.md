@@ -8,7 +8,7 @@ Requirement-by-requirement status: [v1-requirements-checklist.md](v1-requirement
 - **Upgrade, don't rebuild.** Every change is additive until a phase explicitly replaces something, and then only behind a tested migration.
 - **Existing data stays valid.** New fields are optional with defaults; no backfill is needed to deploy a phase.
 - **No fake numbers.** Dashboards show only values computed from stored records; below the minimum sample sizes (§6 fair-use) they show counts or "not enough data".
-- **Students never trigger AI.** All AI work happens when a teacher acts (generate, assign) or in background jobs. *Known exception, older than this upgrade:* practice from mistakes can generate new questions when a student starts it, and those have no teacher approval or answer check (`services/learning/practice.ts`). Decision needed.
+- **Students never trigger AI.** All AI work happens when a teacher acts (generate, assign) or in background jobs. The only AI text produced on a student's request is the short daily study recommendation, which contains no questions.
 - **Each phase ships on its own:** tests, typecheck and build green; documented in the phase log below.
 
 ## Phases and dependencies
@@ -111,7 +111,7 @@ Not every swap pays for itself. Ranked by how much each one is needed for a PDF 
 - **Class bands** 6-8 / 9-10 / 11-12 from the class's grade level or name (default 9-10), fixed on the assignment. The prompt follows the §5 band table; code checks word range, longest sentence and banned words. A failure is regenerated once; a second failure is held for teacher review (`needs_review`) and never shown.
 - **Answer-key safety:** the same AI call solves the question; if its answer differs from the key the content is `disputed` and not shown. The prompt contains the key (the same call must explain it), so this is a consistency check, **not** an independent verification; the separate solver call of §3 is Phase 2.
 - **Generated once, stored, reused** (§8): one AI call per question × band × language when a quiz is assigned. Key = SHA-256(question fingerprint, band, language, variant, prompt version). The fingerprint follows §8: NFKC, case, spaces, numbers, units, options sorted, correct answer included. One deliberate refinement: case is ignored in ordinary words but kept in symbols (CO / Co, mW / MW), and powers and fractions are marked (10² is not 102), because §8 warns that a wrong reuse shows a child a wrong explanation. Content is shared across schools; a second class in the same band costs no AI calls. **A student's submit or result view never calls the AI** (tested).
-- **AI down** (§8): 3 tries per call, then interim feedback (the teacher-approved explanation) and a background sweeper that keeps retrying with back-off. Abandoned locks are taken over; a builder renews its lock before every provider call and stops if it has lost it. After a restart, open assignments are resumed one quiz at a time.
+- **AI down** (§8): 3 retries per call (slice 2.1a), then interim feedback (the one-line wrong idea, slice 2.1a) and a background sweeper that keeps retrying with back-off. Abandoned locks are taken over; a builder renews its lock before every provider call and stops if it has lost it. After a restart, open assignments are resumed one quiz at a time.
 - **Teacher edits win:** content stored with `source = teacher` is never overwritten or regenerated.
 - **Read in Tamil** (§5): a button on every question shows Tamil stem and options from stored content (no answer data in that response; tested). The language saved with the answer is the one actually on screen (English when the Tamil isn't ready).
 - **Tamil feedback:** a separate AI call per question writes Tamil feedback in Tamil (not translated word for word), checked for Tamil script in every field. If the Tamil isn't ready, the personalised feedback is shown in English with a note. The result page has an English / தமிழ் switch. Noto Sans Tamil is applied to all `lang="ta"` text.
@@ -165,8 +165,8 @@ Not every swap pays for itself. Ranked by how much each one is needed for a PDF 
 - Existing teacher options are unchanged: *INSTANT* feedback mode still shows correctness before submit (it conflicts with §5 "No correct answer is shown before the student submits"; decision needed), and *SCORE_ONLY* quizzes show no personalised feedback.
 - Lock is MongoDB-based (same proven pattern as quiz generation; concurrent builds make one call per key, tested). The Redis lock of §8 comes in Phase 2.
 - Device time per question is informational and approximate in list mode; time spent after the last change to an answer is not sent.
-- Wrong-idea labels typed by a teacher are part of the prompt but, as §8 defines it, not of the cache key: the first school's wording shapes the shared explanation. Decide in Phase 2, together with whether a teacher's edit applies to every school or only their own.
-- Interim feedback shows the teacher-approved explanation, not the one-line wrong idea (§8). Wrong-idea labels are currently teacher-only by design; showing them to students is a product decision.
+- Wrong-idea labels typed by a teacher are part of the prompt but, as §8 defines it, not of the cache key: the first school's wording shapes the shared explanation. A teacher's edit will apply only to their own school and never change the shared explanation (decided 2026-12-19; built in slice 2.4).
+- *Resolved in slice 2.1a:* interim feedback showed the teacher-approved explanation, not the one-line wrong idea (§8).
 
 ### Phase 2: AI generation and caching (in progress)
 
@@ -175,9 +175,10 @@ Built in slices; each is tested and documented before the next.
 | Slice | Scope | Status |
 |---|---|---|
 | 2.1 | Independent answer check that blocks publishing | Done |
-| 2.2 | Uploads: PDF to 20 MB / 50 pages, SHA-256 extraction reuse, photos, DOCX, pasted text, Tamil OCR | Not started |
+| 2.1a | Corrections: approved questions only in student practice; interim feedback and retries as §8 | Done |
+| 2.2 | Uploads: PDF to 20 MB / 50 selected pages, SHA-256 extraction reuse, photos, DOCX, pasted text, Tamil OCR | In progress |
 | 2.3 | Question details: concept, Bloom level, class band, source page; question bank used first | Not started |
-| 2.4 | Teacher review of held feedback; reports (3 hide an explanation) | Not started |
+| 2.4 | Teacher review of held feedback; teacher edits kept per school (decided 2026-12-19); reports (3 hide an explanation) | Not started |
 | 2.5 | Redis locks and a separate BullMQ worker | Needs a Redis service |
 
 #### Slice 2.1: independent answer check (§3)
@@ -195,3 +196,16 @@ Built in slices; each is tested and documented before the next.
 **Deployment:** no new services or variables. Adds about one AI call per 10 new AI-written questions, logged as `answer_check` in AI usage.
 
 **Known limitations:** drafts created before this release are checked at their next publish. The check uses the same model as generation, so both can make the same mistake; the 99 % accuracy target (§11) still needs the 450-question test set. The checks don't count towards AI quotas.
+
+#### Slice 2.1a: corrections after the 2026-12-19 decisions
+
+- **Student practice uses only teacher-approved questions** (§3). "Revise my mistakes" no longer generates questions. It uses past mistakes, then approved questions on the same topics from the school's published quizzes. With fewer than 5, the student sees how many there are and that the teacher can add more; teachers add them by generating and publishing a quiz on the topic, as today.
+- AI questions that earlier releases gave students are withheld from unfinished sessions, reviews, flashcards and the study plan. Nothing is deleted: answered ones stay in the student's history, and a withheld question returns if it is missed in a published quiz.
+- **Interim feedback** (§8) is the one-line wrong idea behind the option the student chose. The approved explanation is used only where there is no wrong idea: right answers, and options the teacher left unlabelled.
+- **"Retry 3 times"** (§8) now means the first call plus 3 retries. It was 3 calls in total for feedback, answer checks and question generation.
+
+**Database:** no change. **API:** the result's `feedback.personal` can contain `wrongIdea` in place of `interim`.
+
+**Deployment:** no new services or variables. During an AI outage each request makes at most one more call than before.
+
+**Known limitation:** wrong ideas are stored in English, so interim feedback is in English even when Tamil was requested (the page says so).

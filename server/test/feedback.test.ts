@@ -325,12 +325,21 @@ describe('when the AI fails or its output fails the checks', () => {
   it('serves interim feedback, retries 3 times, and keeps retrying later', async () => {
     const { student, mock, version, assignmentId } = await setup({}, (m) => (m.feedbackFailNext = 10_000));
     const n = version.questions.length;
-    expect(mock.feedbackCalls).toBe(n * 2 * 3);
+    expect(mock.feedbackCalls).toBe(n * 2 * 4); // the first call and 3 retries
     expect(await FeedbackContent.countDocuments({ status: 'failed', nextRetryAt: { $ne: null } })).toBe(n * 2);
 
     const attemptId = await answerAndSubmit(student, assignmentId, version, [{ right: false, confidence: 'sure' }, { right: true, confidence: 'sure' }, null, null]);
     let result = (await student.get(`/api/student/attempts/${attemptId}/result?lang=ta`).expect(200)).body.data;
-    expect(result.questions[0].feedback.personal).toMatchObject({ source: 'interim', language: 'en', interim: version.questions[0].explanation, case: 'wrong_sure' });
+    expect(result.questions[0].feedback.personal).toMatchObject({ source: 'interim', language: 'en', case: 'wrong_sure' });
+    // The one-line wrong idea behind the option this student chose, not the general explanation.
+    const q0 = version.questions[0];
+    const chosen = result.questions[0].selectedOptionId;
+    const idea = (q0.options as Array<{ id: string; misconceptionTag?: string | null }>).find((o) => o.id === chosen)!.misconceptionTag;
+    expect(idea).toBeTruthy();
+    expect(result.questions[0].feedback.personal.wrongIdea).toBe(idea);
+    expect(result.questions[0].feedback.personal.interim).toBeUndefined();
+    // A right answer has no wrong idea, so it keeps the approved explanation.
+    expect(result.questions[1].feedback.personal).toMatchObject({ source: 'interim', interim: version.questions[1].explanation });
 
     // The provider recovers; the sweeper retries once the back-off has passed.
     mock.feedbackFailNext = 0;
@@ -356,7 +365,7 @@ describe('when the AI fails or its output fails the checks', () => {
     expect(mock.feedbackRequests.filter((r) => r.question === target && r.language === 'en')[1].retryIssues?.length).toBeGreaterThan(0);
     expect(await FeedbackContent.countDocuments({ status: 'ready' })).toBe(version.questions.length * 2 - 1);
 
-    // Held content is never shown: the student gets the teacher-approved explanation instead.
+    // Held content is never shown: the student gets interim feedback instead.
     const idx = version.questions.findIndex((q) => q.question === target);
     const attemptId = await answerAndSubmit(student, assignmentId, version, version.questions.map(() => ({ right: false, confidence: 'not_sure' })));
     const result = (await student.get(`/api/student/attempts/${attemptId}/result`).expect(200)).body.data;

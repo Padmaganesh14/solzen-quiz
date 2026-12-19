@@ -141,6 +141,9 @@ export async function prepare(request: GenerationRequest, actor: Actor): Promise
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
+/** Retries after a failed first call (requirements v1.0, Section 8: "retry 3 times"). */
+const PROVIDER_RETRIES = 3;
+
 /** Calls the model with bounded retries on transient errors, then tops up once if validation dropped questions. */
 async function generateValidated(params: GenerateParams, existing = new Set<string>()) {
   const gen = generator();
@@ -157,7 +160,7 @@ async function generateValidated(params: GenerateParams, existing = new Set<stri
         return r.questions;
       } catch (err) {
         const retryable = err instanceof AppError && err.code === 'AI_RETRYABLE';
-        if (!retryable || attempt >= 2) throw err;
+        if (!retryable || attempt >= PROVIDER_RETRIES) throw err;
         await sleep(500 * 2 ** attempt + Math.random() * 250);
       }
     }

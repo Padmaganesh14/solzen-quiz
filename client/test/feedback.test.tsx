@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { RouterProvider, createMemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { PersonalFeedbackPanel } from '@/features/student/feedbackUi';
 import { StudentQuizPage, StudentResultPage } from '@/features/student/pages';
 
 type Call = { method: string; path: string; search: string; body: any };
@@ -192,6 +193,14 @@ describe('result: personalised feedback', () => {
     await user.click(screen.getByRole('button', { name: 'தமிழ்' }));
     await screen.findByText('x + 5 = 9 எனில் x என்ன?');
     expect(button('சரிபார்').disabled).toBe(true);
+  });
+
+  it('shows the wrong idea behind the chosen option until the full feedback is ready', () => {
+    const interim = { case: 'wrong_sure' as const, confidence: 'sure' as const, language: 'en' as const, source: 'interim' as const, verdict: 'Not quite. The answer is B.', wrongIdea: 'adds instead of subtracting', revise: 'Revise Linear equations.' };
+    render(<QueryClientProvider client={new QueryClient()}><PersonalFeedbackPanel fb={interim} attemptId="att1" qid="q2" /></QueryClientProvider>);
+    expect(screen.getByText('Not quite. The answer is B.')).toBeTruthy();
+    expect(screen.getByText('Adds instead of subtracting')).toBeTruthy();
+    expect(screen.getByText('Revise Linear equations.')).toBeTruthy();
   });
 
   it('shows each case, switches to Tamil, and answers Check yourself once', async () => {

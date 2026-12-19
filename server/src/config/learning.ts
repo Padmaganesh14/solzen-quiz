@@ -39,10 +39,8 @@ export const LEARNING = {
   },
   revision: {
     defaultDays: 14,
-    /** Fewer than this many past mistakes: top up from the bank, then (only if still short) the AI pipeline. */
+    /** Fewer than this many past mistakes: top up from the teacher-approved bank; if still short, the student is told. */
     minQuestions: 5,
-    /** Upper bound on AI-generated questions per revision session. */
-    maxGenerated: 5,
   },
   sm2: {
     initialEasiness: 2.5,

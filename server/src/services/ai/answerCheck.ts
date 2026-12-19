@@ -34,7 +34,8 @@ interface Ctx {
 }
 
 const BATCH = 10;
-const PROVIDER_ATTEMPTS = 3;
+/** The first call plus 3 retries (Section 8: "retry 3 times"). */
+const PROVIDER_ATTEMPTS = 1 + 3;
 /** Longer than one batch with every retry, so only a crashed owner is taken over. */
 const LOCK_MS = 10 * 60_000;
 /** How long publishing waits for checks that are still running. */

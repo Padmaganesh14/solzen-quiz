@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import type { Types } from 'mongoose';
+import { Types } from 'mongoose';
 import { AIUsageLog, ConceptMastery, Institution, PracticeSession, QuizAttempt, Recommendation, ReviewItem, XpEvent } from '../src/models';
 import { MockGenerator, setGenerator } from '../src/services/ai/generator';
 import { addDays, dayKey, onAttemptGraded } from '../src/services/gamification';
@@ -173,7 +173,7 @@ describe('spaced repetition and flashcards', () => {
 });
 
 describe('revision from mistakes', () => {
-  it('uses existing mistakes first, then the bank, and the AI pipeline only when still short and within quota', async () => {
+  it('uses mistakes first, then the approved bank, and never calls the AI when there are too few', async () => {
     const mock = useMock();
     const w = await seedWorld();
     const sid = w.a.students[0]._id;
@@ -181,26 +181,41 @@ describe('revision from mistakes', () => {
     await student.post('/api/student/revision', {}).expect(400); // no mistakes yet
 
     await graded(w.a, sid, { correct: [false, false, true], topic: 'Ratios' });
-    await makeVersion(w.a, ['Easy'], 'Ratios'); // one more bank question in the topic
+    await makeVersion(w.a, ['Easy'], 'Ratios'); // one more approved question in the topic
     const calls = mock.calls;
     const { id } = (await student.post('/api/student/revision', { questionCount: 8 }).expect(201)).body.data;
     const s = (await PracticeSession.findById(id).lean())!;
-    // 2 mistakes + 2 bank questions (the rest of the topic) < 5, so the AI tops up through the cache.
-    expect(s.items.slice(0, 2).every((i) => i.quizVersionId)).toBe(true);
-    expect(mock.calls).toBe(calls + 1);
-    expect(s.items.length).toBeGreaterThanOrEqual(5);
-    expect(await AIUsageLog.countDocuments({ feature: 'revision_generation', cacheHit: false, status: 'success' })).toBe(1);
+    // 2 mistakes + the 2 other approved questions in the topic, all from published quizzes.
+    expect(s.items).toHaveLength(4);
+    expect(s.items.every((i) => i.quizVersionId && !i.bankQuestionId)).toBe(true);
+    const view = (await student.get(`/api/student/practice/${id}`).expect(200)).body.data.session;
+    expect(view.warnings).toEqual(['There are only 4 approved questions to revise on Ratios right now. Your teacher can add more.']);
+    expect(mock.calls).toBe(calls);
+    expect(await AIUsageLog.countDocuments({ feature: 'revision_generation' })).toBe(0);
+  });
 
-    // Another student, quota exhausted: no AI call, a warning instead, and the session still starts.
-    await Institution.updateOne({ _id: w.a.inst._id }, { dailyGenerationQuota: 0 });
-    const before = mock.calls;
-    await graded(w.a, w.a.students[1]._id, { correct: [false, true, true], topic: 'Probability' });
-    const other = await loginAs('alpha.s2', 'student');
-    const second = (await other.post('/api/student/revision', { questionCount: 8 }).expect(201)).body.data;
-    const view = (await other.get(`/api/student/practice/${second.id}`).expect(200)).body.data.session;
-    expect(mock.calls).toBe(before);
-    expect(view.items).toHaveLength(3); // 1 mistake + the 2 other questions in the topic
-    expect(view.warnings.join(' ')).toMatch(/quota/i);
+  it('withholds unapproved AI questions left over from older sessions and reviews', async () => {
+    const mock = useMock();
+    const w = await seedWorld();
+    const sid = w.a.students[0]._id;
+    await graded(w.a, sid, { correct: [false, true, true], topic: 'Ratios' });
+    const student = await loginAs('alpha.s1', 'student');
+    const { id } = (await student.post('/api/student/revision', {}).expect(201)).body.data;
+    const before = (await PracticeSession.findById(id).lean())!;
+    const old = { ...before.items[0], questionHash: 'old-ai', question: 'Unapproved AI question', quizVersionId: null, qid: null, bankQuestionId: new Types.ObjectId() };
+    await PracticeSession.updateOne({ _id: id }, { $push: { items: old }, $set: { targetCount: before.items.length + 1 } });
+    const seen = (await student.get(`/api/student/practice/${id}`).expect(200)).body.data.session;
+    expect(seen.items).toHaveLength(before.items.length);
+    expect(seen.targetCount).toBe(before.items.length);
+    expect(JSON.stringify(seen)).not.toContain('Unapproved');
+
+    const review = (await ReviewItem.findOne({ studentId: sid }).lean())!;
+    const { _id, ...copy } = review;
+    await ReviewItem.create({ ...copy, questionHash: 'old-ai', question: 'Unapproved AI question', quizVersionId: null, qid: null, bankQuestionId: new Types.ObjectId(), dueDay: today() });
+    expect(JSON.stringify((await student.get('/api/student/reviews/due').expect(200)).body.data)).not.toContain('Unapproved');
+    expect(JSON.stringify((await student.get('/api/student/flashcards').expect(200)).body.data)).not.toContain('Unapproved');
+    expect(await ReviewItem.countDocuments({ studentId: sid, questionHash: 'old-ai' })).toBe(1); // kept, not served
+    expect(mock.calls).toBe(0);
   });
 });
 

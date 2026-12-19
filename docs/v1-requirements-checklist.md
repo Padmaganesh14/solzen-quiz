@@ -3,7 +3,7 @@
 Every requirement in *Solzen Quiz Portal Developer Requirements v1.0* with its current status.
 **Done** = implemented and covered by an automated test (named). **Partial** = some of it exists; the gap is stated. **Not started**. Updated at the end of each phase; see [v1-roadmap.md](v1-roadmap.md).
 
-Last updated: Phase 2, slice 2.1 (2026-12-19).
+Last updated: Phase 2, slice 2.1a (2026-12-19).
 
 ## §1 Product and roles
 
@@ -43,7 +43,7 @@ Last updated: Phase 2, slice 2.1 (2026-12-19).
 | Per question: stem, options, key, concept tag, Bloom level, difficulty, class band, source page | Partial | Stem, options, key, topic, difficulty. Phase 2 |
 | Wrong idea per wrong option, from common errors | Done | `misconceptionTag` (existing; `learning.test.ts`) |
 | Separate AI call solves the question; "Check answer" blocks publish | **Done** | `answer-check.test.ts` "solves AI-written questions… without showing the solver the key", "blocks publishing when the solution differs, until the teacher confirms"; client `answer-check.test.tsx`. Accuracy itself is unmeasured (§11) |
-| Nothing reaches students without teacher approval | Partial | Quizzes: draft → publish → assign (`quiz-flow.test.ts`). Gap: student practice from mistakes can generate unapproved questions (`services/learning/practice.ts`); decision needed |
+| Nothing reaches students without teacher approval | **Done** | Quizzes: draft → publish → assign (`quiz-flow.test.ts`). Practice uses approved questions only: `learning.test.ts` "never calls the AI when there are too few", "withholds unapproved AI questions…" |
 | AI suggestions for time, difficulty mix, count with one Accept | Not started | Phase 4 |
 | Defaults: 10 questions, 30/50/20 mix, feedback after submit, 1 attempt, shuffled | Partial | 1 attempt and feedback after submit are defaults; no difficulty mix or shuffling. Phases 2/4 |
 | Approved bank questions first; AI only for the shortfall | Partial | Bank exists, exact-request cache only. Phase 2 |
@@ -112,7 +112,7 @@ Last updated: Phase 2, slice 2.1 (2026-12-19).
 | No duplicate calls (lock per key) | Partial | MongoDB lock: one call per key under concurrent builds (`feedback.test.ts` "makes one AI call per key…", "stops calling the AI once another builder has taken over the row"). Redis 60 s lock: Phase 2 |
 | Teacher edits win, never overwritten | **Done** | `feedback.test.ts` "never overwrites feedback written by a teacher" (teacher edit UI: Phase 2) |
 | 3 reports hide an explanation | Not started | Phase 2 |
-| AI down: retry 3 times, interim feedback, keep retrying | **Done** | `feedback.test.ts` "serves interim feedback, retries 3 times, and keeps retrying later". Interim shows the teacher-approved explanation rather than the one-line wrong idea (decision noted) |
+| AI down: retry 3 times, interim feedback, keep retrying | **Done** | `feedback.test.ts` "serves interim feedback, retries 3 times, and keeps retrying later"; client test "shows the wrong idea behind the chosen option…" |
 | Extraction / question bank / readiness / concept map caches | Partial | Question-set cache exists; others Phases 2-3 |
 | Super admin: AI calls, cache hit rate, cost per school per month; ≥ 95 % from cache | Partial | Admin AI page shows calls, hit rate and cost by institution; feedback generation is logged there (`feature: feedback_generation`). Monthly per-school view: Phase 6 |
 

@@ -97,6 +97,8 @@ export interface PersonalFeedback {
   tip?: { type: TipType; text: string };
   whyRight?: string[];
   explanation?: { thinking?: string; idea: string; workedStep: string; buildingBlock?: string };
+  /** Interim feedback: the one-line wrong idea behind the chosen option, else the approved explanation. */
+  wrongIdea?: string;
   interim?: string;
   revise?: string;
   check?: CheckQuestion;
@@ -135,7 +137,10 @@ export function PersonalFeedbackPanel({ fb, attemptId, qid, marksAwarded, reques
       {requested === 'ta' && lang === 'en' && <p className="text-[13px] text-ink-muted" role="status">{T.feedbackPending.en}</p>}
 
       {fb.source === 'interim' ? (
-        fb.interim && <p className="text-[16px] leading-relaxed text-ink-soft">{fb.interim}</p>
+        <>
+          {fb.wrongIdea && <Part label={T.thinking[lang]} lang={lang}>{fb.wrongIdea.charAt(0).toUpperCase() + fb.wrongIdea.slice(1)}</Part>}
+          {fb.interim && <p className="text-[16px] leading-relaxed text-ink-soft">{fb.interim}</p>}
+        </>
       ) : (
         <>
           {fb.whyRight && (

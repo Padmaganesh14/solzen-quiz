@@ -14,7 +14,7 @@ import { CLASS_BANDS, CONTENT_LANGUAGES } from '@portal/shared';
  *                 until a teacher reviews it (teacher review UI: later phase)
  *  - disputed     the AI's own solution disagrees with the answer key; not served
  *  - failed       the AI call failed after retries; retried later by the sweeper
- * Students get interim feedback (the teacher-approved explanation) until content is `ready`.
+ * Students get interim feedback (the wrong idea behind their option) until content is `ready`.
  */
 export const FEEDBACK_STATUSES = ['generating', 'ready', 'needs_review', 'disputed', 'failed'] as const;
 export type FeedbackStatus = (typeof FEEDBACK_STATUSES)[number];

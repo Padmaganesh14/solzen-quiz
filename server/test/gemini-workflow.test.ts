@@ -131,12 +131,12 @@ describe('Gemini quiz generation workflow', () => {
     expect(job.status).toBe('failed');
     expect(job.error).toMatch(/malformed output/);
     expect(job.questions).toEqual([]);
-    expect(generateContent).toHaveBeenCalledTimes(3); // bounded retries
+    expect(generateContent).toHaveBeenCalledTimes(4); // the first call and 3 retries
     expect(await AIUsageLog.findOne({ status: 'failed' }).lean()).toMatchObject({ errorCode: 'AI_RETRYABLE' });
   }, 20_000);
 
   it.each([
-    ['quota exhausted', new ApiError({ message: 'RESOURCE_EXHAUSTED: You exceeded your current quota', status: 429 }), /usage quota was reached/, 3],
+    ['quota exhausted', new ApiError({ message: 'RESOURCE_EXHAUSTED: You exceeded your current quota', status: 429 }), /usage quota was reached/, 4],
     ['invalid key', new ApiError({ message: `API key not valid: ${KEY}`, status: 400 }), /check the Gemini API key/, 1],
     ['forbidden', new ApiError({ message: 'PERMISSION_DENIED', status: 403 }), /check the Gemini API key/, 1],
     ['unknown model', new ApiError({ message: 'models/x is not found', status: 404 }), /GEMINI_MODEL/, 1],

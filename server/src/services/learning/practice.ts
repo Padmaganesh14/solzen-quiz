@@ -1,13 +1,11 @@
 import crypto from 'node:crypto';
 import type { Types } from 'mongoose';
-import { generationRequestSchema, type PracticeSessionView, type StartPracticeInput, type StartRevisionInput } from '@portal/shared';
+import { type PracticeSessionView, type StartPracticeInput, type StartRevisionInput } from '@portal/shared';
 import { LEARNING } from '../../config/learning';
-import { AppError, badRequest, conflict, isDuplicateKeyError, notFound } from '../../lib/errors';
+import { badRequest, conflict, isDuplicateKeyError, notFound } from '../../lib/errors';
 import { logger } from '../../lib/logger';
-import { Question } from '../../models/AI';
 import { PracticeSession, type PracticeSessionDoc } from '../../models/Learning';
 import { QuizAttempt, QuizVersion, StudentAnswer } from '../../models/Quiz';
-import { generateQuestionSetNow } from '../ai/generation';
 import { normText } from '../ai/normalize';
 import { onPracticeCompleted } from '../gamification/service';
 import { nextDifficulty, pickNext, startingDifficulty } from './algorithms';
@@ -58,8 +56,28 @@ export function sessionView(s: PracticeSessionDoc): PracticeSessionView {
   };
 }
 
+/**
+ * Older releases could add AI questions no teacher had approved (they carry a `bankQuestionId`).
+ * Unanswered ones are withdrawn from an unfinished session. They were always added last, so the
+ * positions of the other questions don't change. Answered ones stay as the student's history.
+ */
+async function withoutUnapproved(s: PracticeSessionDoc | null): Promise<PracticeSessionDoc | null> {
+  if (!s || s.status !== 'in_progress' || !s.items.some((i) => i.bankQuestionId && !i.answeredAt)) return s;
+  const keep = s.items.filter((i) => !i.bankQuestionId || i.answeredAt);
+  const finished = keep.every((i) => i.answeredAt);
+  const answered = s.items.filter((i) => i.answeredAt).length;
+  const updated = await PracticeSession.findOneAndUpdate(
+    // Guarded by the progress seen, so an answer saved meanwhile is never lost.
+    { _id: s._id, status: 'in_progress', items: { $size: s.items.length }, correctCount: s.correctCount, [`items.${answered}.answeredAt`]: null },
+    { $set: { items: keep, targetCount: keep.length, ...(finished ? { status: 'completed', completedAt: new Date() } : {}) } },
+    { new: true },
+  ).lean();
+  return (updated ?? (await PracticeSession.findById(s._id).lean())) as PracticeSessionDoc | null;
+}
+
 async function openSession(studentId: Id, kind: 'adaptive' | 'revision') {
-  return PracticeSession.findOne({ studentId, kind, status: 'in_progress' }).lean() as Promise<PracticeSessionDoc | null>;
+  const s = await withoutUnapproved((await PracticeSession.findOne({ studentId, kind, status: 'in_progress' }).lean()) as PracticeSessionDoc | null);
+  return s?.status === 'in_progress' ? s : null;
 }
 
 async function createSession(doc: Record<string, unknown> & { studentId: Id; kind: 'adaptive' | 'revision' }) {
@@ -107,6 +125,7 @@ export async function startAdaptive(institutionId: Id, studentId: Id, input: Sta
     targetCount: Math.min(input.questionCount, pool.length),
     currentDifficulty: difficulty,
     items: [itemOf(first)],
+    warnings: pool.length < input.questionCount ? [`There ${pool.length === 1 ? 'is only 1 approved question' : `are only ${pool.length} approved questions`} to practise right now. Your teacher can add more.`] : [],
   });
 }
 
@@ -114,10 +133,10 @@ export async function startAdaptive(institutionId: Id, studentId: Id, input: Sta
 
 /**
  * Revision from mistakes: the student's wrong answers in the last N days, existing questions first.
- * If there are too few, it tops up from the bank in the same topics, and only then through the cached
- * AI pipeline (same cache key, lock, quotas and usage log as teacher generation).
+ * If there are too few, it tops up from the teacher-approved bank in the same topics. It never
+ * generates questions: nothing reaches a student without a teacher's approval (requirements v1.0, Section 3).
  */
-export async function startRevision(institutionId: Id, studentId: Id, input: StartRevisionInput, correlationId: string) {
+export async function startRevision(institutionId: Id, studentId: Id, input: StartRevisionInput) {
   const open = await openSession(studentId, 'revision');
   if (open) return open;
   const since = new Date(Date.now() - input.days * 86_400_000);
@@ -156,33 +175,9 @@ export async function startRevision(institutionId: Id, studentId: Id, input: Sta
     const keys = new Set(topics.map(normText));
     for (const q of pool) if (keys.has(q.topicKey)) add(itemOf(q));
   }
-  // 4. Still short: similar questions from the cached AI pipeline (never with student data).
-  if (chosen.length < LEARNING.revision.minQuestions && topics.length) {
-    const subject = chosen[0]?.subjectName ?? 'General';
-    const missing = Math.min(LEARNING.revision.maxGenerated, LEARNING.revision.minQuestions - chosen.length);
-    try {
-      // Topic-only request: no instructions and no student data, so it uses (and fills) the shared cache.
-      const request = generationRequestSchema.parse({
-        subject: subject.slice(0, 80),
-        source: topics.length === 1 ? { method: 'topic', topic: topics[0] } : { method: 'topics', distribution: 'even', topics: topics.slice(0, 5).map((name) => ({ name, weight: 1 })) },
-        questionCount: Math.max(missing, Math.min(topics.length, 5)),
-        difficulty: 'Medium',
-        optionCount: 4,
-        language: 'English',
-      });
-      const set = await generateQuestionSetNow(
-        request,
-        { userId: studentId, institutionId },
-        correlationId,
-        'revision_generation',
-      );
-      const docs = await Question.find({ _id: { $in: set.questionIds }, $or: [{ scope: 'global' }, { institutionId }] }).lean();
-      for (const d of docs) add(itemOf({ questionHash: d.questionHash, quizVersionId: null as never, qid: null as never, bankQuestionId: d._id, subjectName: d.subject ?? subject, question: d.question, options: d.options.map((o) => ({ id: o.id, text: o.text })), correctOptionId: d.correctOptionId, explanation: d.explanation, topic: d.topic, difficulty: d.difficulty }));
-    } catch (err) {
-      const msg = err instanceof AppError ? err.message : 'AI generation failed';
-      if (!(err instanceof AppError)) logger.warn({ err }, 'Revision top-up failed');
-      warnings.push(`We couldn’t add extra practice questions (${msg}).`);
-    }
+  // Students only ever get questions a teacher has approved, so a short bank is reported, never filled by the AI.
+  if (chosen.length && chosen.length < LEARNING.revision.minQuestions) {
+    warnings.push(`There ${chosen.length === 1 ? 'is only 1 approved question' : `are only ${chosen.length} approved questions`} to revise on ${topics.length === 1 ? topics[0] : 'these topics'} right now. Your teacher can add more.`);
   }
   if (!chosen.length) throw badRequest(mistakes ? 'No questions are available for revision right now.' : 'No recent mistakes to revise. Nice work!');
   return createSession({
@@ -205,7 +200,7 @@ export async function startRevision(institutionId: Id, studentId: Id, input: Sta
  * change: assignment attempts and academic mastery are untouched.
  */
 export async function answerPractice(institutionId: Id, studentId: Id, sessionId: Id, index: number, selectedOptionId: string) {
-  const session = (await PracticeSession.findOne({ _id: sessionId, institutionId, studentId }).lean()) as PracticeSessionDoc | null;
+  const session = await withoutUnapproved((await PracticeSession.findOne({ _id: sessionId, institutionId, studentId }).lean()) as PracticeSessionDoc | null);
   if (!session) throw notFound('Practice session not found');
   if (session.status !== 'in_progress') throw conflict('This practice session is finished');
   const item = session.items[index];
@@ -251,7 +246,7 @@ export async function answerPractice(institutionId: Id, studentId: Id, sessionId
 }
 
 export async function getSession(institutionId: Id, studentId: Id, id: Id) {
-  const s = (await PracticeSession.findOne({ _id: id, institutionId, studentId }).lean()) as PracticeSessionDoc | null;
+  const s = await withoutUnapproved((await PracticeSession.findOne({ _id: id, institutionId, studentId }).lean()) as PracticeSessionDoc | null);
   if (!s) throw notFound('Practice session not found');
   return sessionView(s);
 }
