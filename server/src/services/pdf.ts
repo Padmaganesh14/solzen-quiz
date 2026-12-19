@@ -12,12 +12,14 @@ export function lacksText(pages: Array<{ text: string }>) {
   return chars < Math.max(200, pages.length * MIN_PAGE_CHARS);
 }
 
-const tidy = (text: string) =>
+/** Also drops invisible joiners, which OCR adds to Tamil and which would make equal words differ. */
+export const tidy = (text: string, maxChars = MAX_PAGE_CHARS) =>
   text
+    .replace(/[\u200b\u200c\ufeff]/g, '')
     .replace(/[ \t]+/g, ' ')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
-    .slice(0, MAX_PAGE_CHARS);
+    .slice(0, maxChars);
 
 export function isPdf(buf: Buffer) {
   return buf.length > 5 && buf.subarray(0, 5).toString('latin1') === '%PDF-';
@@ -73,18 +75,30 @@ export interface OcrResult {
 
 /**
  * Renders the given pages with pdf.js (@napi-rs/canvas backend) and recognises them with
- * Tesseract (WASM, English data bundled locally, so no network or system binaries needed).
+ * Tesseract in English and Tamil (WASM, data bundled locally, so no network or system binaries needed).
  */
-export async function ocrPdfPages(buf: Buffer, pageNumbers: number[], onPage?: (done: number, total: number) => Promise<void> | void): Promise<OcrResult> {
-  const [{ createWorker }, pdfjs, { createRequire }, path] = await Promise.all([
-    import('tesseract.js'),
-    import('pdfjs-dist/legacy/build/pdf.mjs'),
-    import('node:module'),
-    import('node:path'),
-  ]);
+/** Tesseract reads every language from one folder, but each language is its own package. */
+let languageDir: Promise<string> | null = null;
+const OCR_LANGUAGES = ['eng', 'tam'];
+async function ocrLanguageDir() {
+  const [{ createRequire }, path, fs, os] = await Promise.all([import('node:module'), import('node:path'), import('node:fs/promises'), import('node:os')]);
   const require = createRequire(import.meta.url);
-  const langPath = path.join(path.dirname(require.resolve('@tesseract.js-data/eng/package.json')), '4.0.0_best_int');
-  const worker = await createWorker('eng', 1, { langPath, gzip: true, cacheMethod: 'none' });
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'solzen-ocr-'));
+  for (const lang of OCR_LANGUAGES) {
+    const file = `${lang}.traineddata.gz`;
+    await fs.copyFile(path.join(path.dirname(require.resolve(`@tesseract.js-data/${lang}/package.json`)), '4.0.0_best_int', file), path.join(dir, file));
+  }
+  return dir;
+}
+
+export async function ocrPdfPages(buf: Buffer, pageNumbers: number[], onPage?: (done: number, total: number) => Promise<void> | void): Promise<OcrResult> {
+  const [{ createWorker }, pdfjs] = await Promise.all([import('tesseract.js'), import('pdfjs-dist/legacy/build/pdf.mjs')]);
+  languageDir ??= ocrLanguageDir().catch((err) => {
+    languageDir = null; // try again next time
+    throw err;
+  });
+  const langPath = await languageDir;
+  const worker = await createWorker(OCR_LANGUAGES, 1, { langPath, gzip: true, cacheMethod: 'none' });
   const task = pdfjs.getDocument({ data: new Uint8Array(buf), stopAtErrors: false });
   try {
     const doc = await task.promise;

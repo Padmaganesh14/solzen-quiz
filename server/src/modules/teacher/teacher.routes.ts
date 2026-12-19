@@ -1,9 +1,9 @@
 import crypto from 'node:crypto';
-import { Router } from 'express';
+import { Router, type Request } from 'express';
 import multer from 'multer';
 import mongoose, { Types } from 'mongoose';
 import { z } from 'zod';
-import { type ClassBand, assignQuizSchema, confirmAnswerSchema, misconceptionQuerySchema, normalizeMisconceptionTag, dailyProblemDateQuerySchema, dailyProblemOverrideSchema, generationRequestSchema, objectIdSchema, questionSchema, quizSettingsSchema, readPagesSchema, type GenerationRequest } from '@portal/shared';
+import { type ClassBand, assignQuizSchema, confirmAnswerSchema, misconceptionQuerySchema, normalizeMisconceptionTag, dailyProblemDateQuerySchema, dailyProblemOverrideSchema, generationRequestSchema, objectIdSchema, questionSchema, quizSettingsSchema, readPagesSchema, pastedTextSchema, MAX_PDF_MB, MAX_PHOTOS, type GenerationRequest } from '@portal/shared';
 import { AppError, badRequest, conflict, notFound } from '../../lib/errors';
 import { ah, ok } from '../../lib/http';
 import { guard, tenantOf } from '../../middleware/auth';
@@ -21,7 +21,9 @@ import { questionFingerprint } from '../../services/ai/fingerprint';
 import { questionHash } from '../../services/ai/normalize';
 import { notify } from '../../services/notify';
 import { readSelectedPages, startMaterialProcessing } from '../../services/materials';
-import { isPdf, MAX_PDF_BYTES } from '../../services/pdf';
+import { CONTENT_TYPES, documentKind, type MaterialKind } from '../../services/documents';
+import { MAX_PDF_BYTES } from '../../services/pdf';
+import { photosToPdf } from '../../services/photos';
 import { env } from '../../config/env';
 import { studentProgress } from '../../services/progress';
 import { storage } from '../../services/storage';
@@ -33,7 +35,7 @@ import { assertTeachesClass, assertTeachesStudent, teacherClasses, teacherClassI
 export const teacherRouter = Router();
 teacherRouter.use(...guard('teacher'));
 
-const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_PDF_BYTES, files: 1 } });
+const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_PDF_BYTES, files: MAX_PHOTOS } });
 const generationLimiter = limiter({ windowMs: 60_000, max: 10, message: 'Too many generation requests. Wait a minute and try again.' });
 
 /* --------------------------------- Lookups --------------------------------- */
@@ -94,6 +96,7 @@ const materialView = (m: InstanceType<typeof LearningMaterial> | Record<string, 
   id: m._id.toString(),
   title: m.title,
   subjectName: m.subjectName,
+  kind: m.kind ?? 'pdf',
   originalName: m.originalName,
   sizeBytes: m.sizeBytes,
   pageCount: m.pageCount,
@@ -118,36 +121,55 @@ teacherRouter.get(
   }),
 );
 
+const uploadLimiter = limiter({ windowMs: 60 * 60_000, max: 40, message: 'Upload limit reached. Try again later.' });
+
+/** Stores a file and starts reading it. Text layers finish here; scanned pages continue as background OCR (status stays `processing`). */
+async function createMaterial(req: Request, kind: MaterialKind, body: Buffer, meta: { title: string; subjectName?: string; originalName?: string }) {
+  const ctx = tenantOf(req);
+  const id = new Types.ObjectId();
+  const storageKey = `institutions/${ctx.institutionId}/materials/${id}.${kind === 'text' ? 'txt' : kind}`;
+  await storage().put(storageKey, body, CONTENT_TYPES[kind]);
+  await LearningMaterial.create({ _id: id, institutionId: ctx.institutionId, teacherId: ctx.userId, kind, ...meta, title: meta.title.slice(0, 160), originalName: meta.originalName?.slice(0, 200), storageKey, sizeBytes: body.length, status: 'uploaded' });
+  await startMaterialProcessing(id.toString(), body);
+  const material = (await LearningMaterial.findById(id).lean())!;
+  await audit(req, { action: 'material.uploaded', targetType: 'LearningMaterial', targetId: id, summary: `Uploaded material ${material.title}` });
+  return materialView(material);
+}
+
+/** One PDF or Word file (`file`), or up to 10 photos of textbook pages (`photos`). */
 teacherRouter.post(
   '/materials',
-  limiter({ windowMs: 60 * 60_000, max: 40, message: 'Upload limit reached. Try again later.' }),
-  upload.single('file'),
+  uploadLimiter,
+  (req, _res, next) => {
+    // Uploads are held in memory, so the whole request is limited, not only each file.
+    const length = Number(req.get('content-length'));
+    next(length > 0 && length <= MAX_PDF_BYTES + 1024 * 1024 ? undefined : new AppError(413, 'TOO_LARGE', `Uploads can be up to ${MAX_PDF_MB} MB`));
+  },
+  upload.fields([{ name: 'file', maxCount: 1 }, { name: 'photos', maxCount: MAX_PHOTOS }]),
   ah(async (req, res) => {
-    const ctx = tenantOf(req);
-    const file = req.file;
-    if (!file) throw badRequest('Choose a PDF file to upload');
-    // Validate by content, not by the client-supplied name or MIME type.
-    if (!isPdf(file.buffer)) throw badRequest('Only PDF files are accepted');
+    const files = (req.files ?? {}) as Record<string, Express.Multer.File[]>;
     const body = z.object({ title: z.string().trim().min(1).max(160).optional(), subjectName: z.string().trim().max(80).optional() }).parse(req.body);
-    const id = new Types.ObjectId();
-    const storageKey = `institutions/${ctx.institutionId}/materials/${id}.pdf`;
-    await storage().put(storageKey, file.buffer, 'application/pdf');
-    await LearningMaterial.create({
-      _id: id,
-      institutionId: ctx.institutionId,
-      teacherId: ctx.userId,
-      title: body.title || file.originalname.replace(/\.pdf$/i, '').slice(0, 160),
-      subjectName: body.subjectName,
-      originalName: file.originalname.slice(0, 200),
-      storageKey,
-      sizeBytes: file.size,
-      status: 'uploaded',
-    });
-    // Text-layer extraction finishes here; scanned pages continue as background OCR (status stays `processing`).
-    await startMaterialProcessing(id.toString(), file.buffer);
-    const material = (await LearningMaterial.findById(id).lean())!;
-    await audit(req, { action: 'material.uploaded', targetType: 'LearningMaterial', targetId: id, summary: `Uploaded material ${material.title}` });
-    ok(res, { material: materialView(material) }, 201);
+    const file = files.file?.[0];
+    if (file) {
+      // Validate by content, not by the client-supplied name or MIME type.
+      const kind = documentKind(file.buffer);
+      if (!kind) throw badRequest('Only PDF and Word (.docx) files are accepted');
+      const title = body.title || file.originalname.replace(/\.(pdf|docx)$/i, '');
+      return ok(res, { material: await createMaterial(req, kind, file.buffer, { title, subjectName: body.subjectName, originalName: file.originalname }) }, 201);
+    }
+    if (!files.photos?.length) throw badRequest('Choose a file or photos to upload');
+    const pdf = await photosToPdf(files.photos.map((f) => f.buffer));
+    ok(res, { material: await createMaterial(req, 'pdf', pdf, { title: body.title || 'Textbook photos', subjectName: body.subjectName, originalName: 'photos.pdf' }) }, 201);
+  }),
+);
+
+teacherRouter.post(
+  '/materials/text',
+  uploadLimiter,
+  validate(pastedTextSchema),
+  ah(async (req, res) => {
+    const { text, title, subjectName } = req.body as z.infer<typeof pastedTextSchema>;
+    ok(res, { material: await createMaterial(req, 'text', Buffer.from(text, 'utf8'), { title: title || text.split('\n')[0].slice(0, 60), subjectName, originalName: 'pasted-text.txt' }) }, 201);
   }),
 );
 
@@ -204,7 +226,7 @@ teacherRouter.get(
     const url = await storage().signedUrl(m.storageKey, m.originalName ?? 'material.pdf');
     if (url) return ok(res, { url });
     const buf = await storage().read(m.storageKey);
-    res.setHeader('Content-Type', 'application/pdf');
+    res.setHeader('Content-Type', CONTENT_TYPES[(m.kind ?? 'pdf') as MaterialKind]);
     res.setHeader('Content-Disposition', `inline; filename="${(m.originalName ?? 'material.pdf').replace(/[^\w.\- ]/g, '_')}"`);
     res.setHeader('Cache-Control', 'private, no-store');
     res.send(buf);

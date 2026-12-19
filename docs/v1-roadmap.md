@@ -177,7 +177,7 @@ Built in slices; each is tested and documented before the next.
 | 2.1 | Independent answer check that blocks publishing | Done |
 | 2.1a | Corrections: approved questions only in student practice; interim feedback and retries as §8 | Done |
 | 2.2a | PDF uploads to 20 MB, up to 50 selected pages per quiz, SHA-256 extraction reuse | Done |
-| 2.2b | Photos, DOCX, pasted text, Tamil OCR | Not started |
+| 2.2b | Photos, DOCX, pasted text, Tamil OCR | Done |
 | 2.3 | Question details: concept, Bloom level, class band, source page; question bank used first | Not started |
 | 2.4 | Teacher review of held feedback; teacher edits kept per school (decided 2026-12-19); reports (3 hide an explanation) | Not started |
 | 2.5 | Redis locks and a separate BullMQ worker | Needs a Redis service |
@@ -225,3 +225,18 @@ Built in slices; each is tested and documented before the next.
 **Deployment:** no new services or variables. Files stay in GridFS, so larger uploads use more Atlas storage (512 MB on the free tier). Uploads are held in memory while they are processed: allow for 20 MB per simultaneous upload.
 
 **Known limitations:** stored page text is kept when a material is deleted, because other uploads of the file may use it. Text quality of 20 MB files on the production instance size has not been load-tested.
+
+#### Slice 2.2b: photos, Word files, pasted text, Tamil OCR (§3)
+
+- **Photos:** up to 10 JPG or PNG photos per upload. The browser shrinks them first to save mobile data. They are turned upright and stored as one PDF, one page per photo, so viewing, OCR and reuse work as for any PDF.
+- **Word (.docx) files and pasted text** are split into parts of about a page (3,000 characters), which are selected like pages. The older .doc format is not accepted.
+- **OCR reads English and Tamil together.** In a trial on rendered pages, Tamil confidence rose from 11 to 94 and English stayed at 95, with no extra time.
+- Files are recognised by content, not by name. Word files that would unpack to more than 100 MB and photos over 50 megapixels are refused. One upload request is limited to 20 MB in total.
+
+**Database** (additive): optional `learningmaterials.kind` (`pdf` by default, `docx`, `text`).
+
+**API:** `POST /api/teacher/materials` also accepts a .docx `file`, or `photos`; new `POST /api/teacher/materials/text` `{text, title?, subjectName?}`. Materials include `kind`.
+
+**Deployment:** two new packages, installed by the normal build: `mammoth` (Word text) and `@tesseract.js-data/tam` (Tamil OCR data, bundled, nothing is downloaded at run time). No new services or variables. OCR copies its language files (about 4 MB) to the temporary folder once per start.
+
+**Known limitations:** text only: equations, diagrams and tables in Word files and photos are not understood. PDFs whose Tamil uses old non-Unicode fonts contain unreadable text and are not detected; upload photos of those pages instead. iPhone HEIC photos are accepted only when the browser converts them to JPG.

@@ -116,6 +116,8 @@ const learningMaterialSchema = new Schema(
     subjectName: String,
     originalName: String,
     storageKey: { type: String, required: true },
+    /** How the file is read. Photos are stored as a PDF. */
+    kind: { type: String, enum: ['pdf', 'docx', 'text'], default: 'pdf' },
     /** SHA-256 of the file; finds text already extracted from the same file. Missing on older uploads until they are processed again. */
     fileHash: String,
     /** Pages the teacher last asked to read. Empty: the whole file (only for files within the per-quiz page limit). */

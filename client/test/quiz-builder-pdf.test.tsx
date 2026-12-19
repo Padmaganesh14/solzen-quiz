@@ -22,7 +22,7 @@ function stubApi(opts: { job?: 'fails'; pageCount?: number } = {}) {
       const p = url.pathname;
       if (p === '/api/auth/csrf') return json(200, { data: {} });
       if (p === '/api/teacher/lookups') return json(200, { data: { classes: [], subjects: [], aiConfigured: true, aiProvider: 'gemini' } });
-      if (p === '/api/teacher/materials' && method === 'POST') {
+      if ((p === '/api/teacher/materials' || p === '/api/teacher/materials/text') && method === 'POST') {
         uploaded = true;
         return json(201, { data: { material } });
       }
@@ -73,7 +73,7 @@ describe('Quiz builder: PDF generation', () => {
     const user = userEvent.setup();
     renderPage();
     await user.click(screen.getByRole('radio', { name: /From a PDF/ }));
-    await user.upload(screen.getByLabelText('PDF file'), new File(['%PDF-1.4'], 'notes.pdf', { type: 'application/pdf' }));
+    await user.upload(screen.getByLabelText('File or photos'), new File(['%PDF-1.4'], 'notes.pdf', { type: 'application/pdf' }));
     await waitFor(() => expect((screen.getByLabelText('Material') as HTMLSelectElement).value).toBe('m1'));
     const upload = calls.find((c) => c.path === '/api/teacher/materials' && c.method === 'POST')!;
     expect(upload.body).toBeInstanceOf(FormData);
@@ -96,9 +96,40 @@ describe('Quiz builder: PDF generation', () => {
     await user.click(screen.getByRole('radio', { name: /From a PDF/ }));
     const big = new File(['%PDF-1.4'], 'big.pdf', { type: 'application/pdf' });
     Object.defineProperty(big, 'size', { value: 20 * 1024 * 1024 + 1 });
-    await user.upload(screen.getByLabelText('PDF file'), big);
-    expect(await screen.findByText('PDF must be 20 MB or smaller')).toBeTruthy();
+    await user.upload(screen.getByLabelText('File or photos'), big);
+    expect(await screen.findByText('Files can be up to 20 MB')).toBeTruthy();
     expect(calls.some((c) => c.path === '/api/teacher/materials' && c.method === 'POST')).toBe(false);
+  });
+
+  it('uploads several photos together and refuses a mix of files', async () => {
+    const calls = stubApi();
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(screen.getByRole('radio', { name: /photos/ }));
+    const photo = (n: number) => new File(['jpg'], `page${n}.jpg`, { type: 'image/jpeg' });
+    await user.upload(screen.getByLabelText('File or photos'), [photo(1), new File(['%PDF-1.4'], 'notes.pdf', { type: 'application/pdf' })]);
+    expect(await screen.findByText(/Choose one PDF or Word/)).toBeTruthy();
+    await user.upload(screen.getByLabelText('File or photos'), [photo(1), photo(2)]);
+    await waitFor(() => expect((screen.getByLabelText('Material') as HTMLSelectElement).value).toBe('m1'));
+    const posts = calls.filter((c) => c.path === '/api/teacher/materials' && c.method === 'POST');
+    expect(posts).toHaveLength(1);
+    expect((posts[0].body as FormData).getAll('photos').map((f) => (f as File).name)).toEqual(['page1.jpg', 'page2.jpg']);
+  });
+
+  it('uses pasted text as the material', async () => {
+    const calls = stubApi();
+    const user = userEvent.setup();
+    renderPage();
+    await user.click(screen.getByRole('radio', { name: /photos or text/ }));
+    await user.click(screen.getByRole('button', { name: 'Paste text' }));
+    const use = screen.getByRole('button', { name: 'Use this text' }) as HTMLButtonElement;
+    expect(use.disabled).toBe(true);
+    const text = 'Stomata let carbon dioxide into the leaf. '.repeat(6).trim();
+    await user.click(screen.getByLabelText('Text for the quiz'));
+    await user.paste(text);
+    await user.click(use);
+    await waitFor(() => expect((screen.getByLabelText('Material') as HTMLSelectElement).value).toBe('m1'));
+    expect(calls.find((c) => c.path === '/api/teacher/materials/text')!.body).toMatchObject({ text });
   });
 
   it('asks for pages of a long textbook and reads only those before generating', async () => {
@@ -106,7 +137,7 @@ describe('Quiz builder: PDF generation', () => {
     const user = userEvent.setup();
     renderPage();
     await user.click(screen.getByRole('radio', { name: /From a PDF/ }));
-    await user.upload(screen.getByLabelText('PDF file'), new File(['%PDF-1.4'], 'book.pdf', { type: 'application/pdf' }));
+    await user.upload(screen.getByLabelText('File or photos'), new File(['%PDF-1.4'], 'book.pdf', { type: 'application/pdf' }));
     const range = await screen.findByLabelText('Pages for this quiz');
     await fillSettings(user);
     await user.click(screen.getByRole('button', { name: /Generate questions/ }));

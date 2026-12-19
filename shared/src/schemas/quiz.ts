@@ -95,6 +95,15 @@ export const confirmAnswerSchema = z.object({ correctOptionId: z.enum(OPTION_IDS
 /** Uploads (requirements v1.0, Section 3): files up to 20 MB; longer textbooks are accepted, with up to 50 pages used per quiz. */
 export const MAX_PDF_MB = 20;
 export const MAX_QUIZ_PAGES = 50;
+/** Photos of textbook pages per upload. */
+export const MAX_PHOTOS = 10;
+
+/** Text pasted by a teacher, stored and used like an uploaded file. */
+export const pastedTextSchema = z.object({
+  title: z.string().trim().min(1).max(160).optional(),
+  subjectName: z.string().trim().max(80).optional(),
+  text: z.string().trim().min(200, 'Paste at least 200 characters').max(200_000, 'Paste up to 200,000 characters'),
+});
 
 /** Pages to read from an uploaded file before generating a quiz from them. */
 export const readPagesSchema = z.object({

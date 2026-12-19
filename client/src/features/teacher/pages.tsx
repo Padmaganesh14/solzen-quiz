@@ -2,7 +2,8 @@ import clsx from 'clsx';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { MAX_PDF_MB, MAX_QUIZ_PAGES } from '@portal/shared';
+import { MAX_PDF_MB, MAX_PHOTOS, MAX_QUIZ_PAGES } from '@portal/shared';
+import { isPhoto, UPLOAD_ACCEPT, uploadBody, uploadProblem } from '@/lib/uploads';
 import { toast } from 'sonner';
 import { AlertTriangle, BarChart3, Loader2, RotateCcw, ScanText, CalendarCheck, CheckCircle2, ClipboardList, Eye, FileText, GraduationCap, Plus, Shapes, Target, Trash2, Upload } from 'lucide-react';
 import { AccuracyList, ChartCard } from '@/components/charts';
@@ -135,7 +136,7 @@ export function MaterialsPage() {
     }
   }, [q.data, qc]);
   const [open, setOpen] = useState(false);
-  const [file, setFile] = useState<File | null>(null);
+  const [files, setFiles] = useState<File[]>([]);
   const [title, setTitle] = useState('');
   const [subject, setSubject] = useState('');
   const [preview, setPreview] = useState<Material | null>(null);
@@ -143,17 +144,11 @@ export function MaterialsPage() {
   const input = useRef<HTMLInputElement>(null);
 
   const upload = useMutation({
-    mutationFn: () => {
-      const fd = new FormData();
-      fd.append('file', file!);
-      if (title) fd.append('title', title);
-      if (subject) fd.append('subjectName', subject);
-      return api.post<{ material: Material }>('/teacher/materials', fd);
-    },
+    mutationFn: async () => api.post<{ material: Material }>('/teacher/materials', await uploadBody(files, { title, subjectName: subject })),
     onSuccess: (r) => {
       const m = r.material;
       if (m.status === 'ready') toast.success(`${m.title}: ${m.pageCount} pages processed`);
-      else if (isBusy(m)) toast.info(`${m.title} looks scanned. Reading its ${m.pageCount} pages with OCR; you can keep working while it runs.`);
+      else if (isBusy(m)) toast.info(`Reading the ${m.pageCount === 1 ? 'page' : `${m.pageCount} pages`} of ${m.title}. You can keep working.`);
       else if (m.status === 'needs_ocr') toast.warning('Uploaded, but no text could be extracted. It looks scanned, and OCR is turned off on this server.');
       else toast.error(m.error ?? 'Processing failed');
       // Show the new row (and its status) immediately, then sync with the server.
@@ -161,7 +156,7 @@ export function MaterialsPage() {
       lastStatus.current.set(m.id, m.status);
       qc.invalidateQueries({ queryKey: ['teacher', 'materials'] });
       setOpen(false);
-      setFile(null);
+      setFiles([]);
       setTitle('');
     },
     onError: (e) => toast.error(errorMessage(e)),
@@ -184,12 +179,13 @@ export function MaterialsPage() {
     onSuccess: () => { toast.success('Material deleted'); qc.invalidateQueries({ queryKey: ['teacher', 'materials'] }); setDeleting(null); },
     onError: (e) => toast.error(errorMessage(e)),
   });
-  const pick = (f?: File) => {
-    if (!f) return;
-    if (f.type && f.type !== 'application/pdf') return toast.error('Only PDF files are accepted');
-    if (f.size > MAX_PDF_MB * 1024 * 1024) return toast.error(`PDF must be ${MAX_PDF_MB} MB or smaller`);
-    setFile(f);
-    if (!title) setTitle(f.name.replace(/\.pdf$/i, ''));
+  const pick = (list: FileList | null) => {
+    const chosen = [...(list ?? [])];
+    if (!chosen.length) return;
+    const problem = uploadProblem(chosen);
+    if (problem) return toast.error(problem);
+    setFiles(chosen);
+    if (!title && !isPhoto(chosen[0])) setTitle(chosen[0].name.replace(/\.(pdf|docx)$/i, ''));
   };
   const openFile = async (m: Material) => {
     try {
@@ -213,7 +209,7 @@ export function MaterialsPage() {
       cell: (m) => (
         <div className="flex justify-end gap-1">
           <Button size="sm" variant="ghost" icon={Eye} onClick={() => setPreview(m)} aria-label="Preview text">Text</Button>
-          <Button size="sm" variant="ghost" icon={FileText} onClick={() => openFile(m)} aria-label="Open PDF" />
+          <Button size="sm" variant="ghost" icon={FileText} onClick={() => openFile(m)} aria-label="Open file" />
           {m.status === 'ready' && <Link to="/teacher/quizzes/create"><Button size="sm" variant="secondary">Use</Button></Link>}
           {m.status === 'needs_ocr' && m.ocrAvailable && (
             <Button size="sm" variant="secondary" icon={ScanText} loading={process.isPending && process.variables?.id === m.id} onClick={() => process.mutate(m)}>Run OCR</Button>
@@ -228,18 +224,18 @@ export function MaterialsPage() {
   ];
   return (
     <>
-      <PageHeader title="Course materials" description="Upload PDFs to generate questions from your own notes and textbooks. Files are private to you and stored securely." actions={<Button icon={Upload} onClick={() => setOpen(true)}>Upload PDF</Button>} />
+      <PageHeader title="Course materials" description="Add PDFs, Word files or photos of textbook pages to generate questions from them. Files are private to you and stored securely." actions={<Button icon={Upload} onClick={() => setOpen(true)}>Add material</Button>} />
       <section className="surface overflow-hidden">
-        <DataTable columns={columns} rows={q.data?.items} loading={q.isLoading} error={q.error ? errorMessage(q.error) : null} rowKey={(m) => m.id} empty={<EmptyState icon={FileText} title="No materials yet" description="Upload a PDF. Scanned documents are read automatically with OCR." />} />
+        <DataTable columns={columns} rows={q.data?.items} loading={q.isLoading} error={q.error ? errorMessage(q.error) : null} rowKey={(m) => m.id} empty={<EmptyState icon={FileText} title="No materials yet" description="Add a PDF, a Word file or photos. Scans and photos are read automatically, in English and Tamil." />} />
       </section>
-      <Modal open={open} onClose={() => setOpen(false)} title="Upload PDF" footer={<><Button variant="secondary" onClick={() => setOpen(false)}>Cancel</Button><Button loading={upload.isPending} disabled={!file} onClick={() => upload.mutate()}>Upload & extract</Button></>}>
+      <Modal open={open} onClose={() => setOpen(false)} title="Add material" footer={<><Button variant="secondary" onClick={() => setOpen(false)}>Cancel</Button><Button loading={upload.isPending} disabled={!files.length} onClick={() => upload.mutate()}>Upload & extract</Button></>}>
         <div className="space-y-4">
-          <button type="button" onClick={() => input.current?.click()} onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); pick(e.dataTransfer.files[0]); }} className="flex w-full flex-col items-center rounded-xl border border-dashed border-line bg-ivory/60 px-4 py-8 text-center hover:border-forest-500/50">
+          <button type="button" onClick={() => input.current?.click()} onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); pick(e.dataTransfer.files); }} className="flex w-full flex-col items-center rounded-xl border border-dashed border-line bg-ivory/60 px-4 py-8 text-center hover:border-forest-500/50">
             <Upload className="mb-2 h-6 w-6 text-forest" />
-            <span className="font-medium">{file ? file.name : 'Drop a PDF here or click to browse'}</span>
-            <span className="text-[12.5px] text-ink-muted">PDF only, up to {MAX_PDF_MB} MB. You can use up to {MAX_QUIZ_PAGES} pages per quiz.</span>
+            <span className="font-medium">{files.length > 1 ? `${files.length} photos` : (files[0]?.name ?? 'Drop a file here or click to browse')}</span>
+            <span className="text-[12.5px] text-ink-muted">PDF or Word up to {MAX_PDF_MB} MB, or up to {MAX_PHOTOS} photos. You can use up to {MAX_QUIZ_PAGES} pages per quiz.</span>
           </button>
-          <input ref={input} type="file" accept="application/pdf,.pdf" className="sr-only" onChange={(e) => pick(e.target.files?.[0])} />
+          <input ref={input} type="file" accept={UPLOAD_ACCEPT} multiple aria-label="File or photos" className="sr-only" onChange={(e) => pick(e.target.files)} />
           <Input label="Title" value={title} onChange={(e) => setTitle(e.target.value)} />
           <Select label="Subject" value={subject} onChange={(e) => setSubject(e.target.value)}>
             <option value="">Optional</option>

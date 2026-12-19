@@ -6,9 +6,10 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { toast } from 'sonner';
 import clsx from 'clsx';
 import { BookText, CheckCircle2, Database, FileText, Layers, Loader2, Plus, Sparkles, Trash2, Upload, type LucideIcon } from 'lucide-react';
-import { MAX_PDF_MB, MAX_QUIZ_PAGES, quizSettingsSchema, type GenerationRequest } from '@portal/shared';
+import { MAX_QUIZ_PAGES, quizSettingsSchema, type GenerationRequest } from '@portal/shared';
 import { Badge, Button, Card, Input, Notice, PageHeader, Select, Textarea } from '@/components/ui';
 import { ApiError, api, apiRequest, errorMessage } from '@/lib/api';
+import { UPLOAD_ACCEPT, uploadBody } from '@/lib/uploads';
 import { useTeacherLookups, type GenerationJobView, type Material, type QuizSettingsValues } from './api';
 import { DEFAULT_SETTINGS, QuizSettingsFields } from './QuizSettingsFields';
 
@@ -18,7 +19,7 @@ const isBusy = (m: Pick<Material, 'status'>) => m.status === 'uploaded' || m.sta
 const SETTINGS_ORDER = ['title', 'subjectName', 'language', 'marksPerQuestion', 'negativeMarking', 'durationMinutes', 'maxAttempts'] as const;
 
 const METHODS: Array<{ id: Method; label: string; hint: string; icon: LucideIcon }> = [
-  { id: 'pdf', label: 'From a PDF', hint: 'Use your uploaded material', icon: FileText },
+  { id: 'pdf', label: 'From a PDF, photos or text', hint: 'Use your own material', icon: FileText },
   { id: 'topic', label: 'Single topic', hint: 'One focused topic', icon: BookText },
   { id: 'topics', label: 'Multiple topics', hint: 'A combined quiz', icon: Layers },
 ];
@@ -126,6 +127,8 @@ export function QuizBuilderPage() {
   const [sourceError, setSourceError] = useState<string | null>(null);
   const idempotency = useRef<string>(crypto.randomUUID());
   const fileInput = useRef<HTMLInputElement>(null);
+  const [pasting, setPasting] = useState(false);
+  const [pasted, setPasted] = useState('');
   /** A PDF uploaded from this page that is still being processed; selected automatically when ready. */
   const [pendingMaterial, setPendingMaterial] = useState<string | null>(null);
 
@@ -140,15 +143,12 @@ export function QuizBuilderPage() {
   /** The chosen file when it is too long to use whole. */
   const longMaterial = readyMaterials.find((m) => m.id === materialId && m.pageCount > MAX_QUIZ_PAGES);
 
-  // Upload a PDF without leaving the builder; text is extracted (or OCR'd) by the existing materials service.
+  // Add a file, photos or text without leaving the builder; text is extracted (or OCR'd) by the existing materials service.
   const uploadPdf = useMutation({
-    mutationFn: async (file: File) => {
-      if (file.size > MAX_PDF_MB * 1024 * 1024) throw new ApiError(413, 'TOO_LARGE', `PDF must be ${MAX_PDF_MB} MB or smaller`);
-      const fd = new FormData();
-      fd.append('file', file);
-      const subject = form.getValues('subjectName');
-      if (subject) fd.append('subjectName', subject);
-      return api.post<{ material: Material }>('/teacher/materials', fd);
+    mutationFn: async (source: File[] | string) => {
+      const subjectName = form.getValues('subjectName') || undefined;
+      if (typeof source === 'string') return api.post<{ material: Material }>('/teacher/materials/text', { text: source, subjectName });
+      return api.post<{ material: Material }>('/teacher/materials', await uploadBody(source, { subjectName }));
     },
     onSuccess: ({ material: m }) => {
       qc.setQueryData<{ items: Material[] }>(['teacher', 'materials'], (old) => ({ items: [m, ...(old?.items ?? []).filter((x) => x.id !== m.id)] }));
@@ -160,9 +160,9 @@ export function QuizBuilderPage() {
         toast.success(`${m.title}: ${m.pageCount} pages ready`);
       } else if (isBusy(m)) {
         setPendingMaterial(m.id);
-        toast.info(`${m.title} looks scanned. Reading its pages with OCR…`);
+        toast.info(`Reading the pages of ${m.title}…`);
       } else {
-        setSourceError(m.status === 'needs_ocr' ? 'No text could be extracted from this PDF (it looks scanned, and OCR is turned off on this server).' : (m.error ?? 'This PDF could not be processed.'));
+        setSourceError(m.status === 'needs_ocr' ? 'No text could be read from this file (it looks scanned, and OCR is turned off on this server).' : (m.error ?? 'This file could not be processed.'));
       }
     },
     onError: (e) => setSourceError(errorMessage(e)),
@@ -176,7 +176,7 @@ export function QuizBuilderPage() {
       setMaterialId(m.id);
       setPages([]);
       toast.success(`${m.title}: ${m.pageCount} pages ready`);
-    } else setSourceError(m.error ?? 'No text could be extracted from this PDF.');
+    } else setSourceError(m.error ?? 'No text could be read from this file.');
   }, [materials.data, pendingMaterial]);
   const pending = pendingMaterial ? materials.data?.items.find((x) => x.id === pendingMaterial) : undefined;
 
@@ -194,7 +194,7 @@ export function QuizBuilderPage() {
   /** Validates the source step. Returns the source, or the id of the element to focus with an error. */
   const buildSource = (): { source: GenerationRequest['source'] } | { error: string; focusId: string } => {
     if (method === 'pdf') {
-      if (!materialId) return { error: pendingMaterial ? 'Wait until the PDF has been read' : readyMaterials.length ? 'Choose a PDF' : 'Upload a PDF first, or pick another source', focusId: 'quiz-source-material' };
+      if (!materialId) return { error: pendingMaterial ? 'Wait until the file has been read' : readyMaterials.length ? 'Choose a material' : 'Add a file, photos or text first, or pick another source', focusId: 'quiz-source-material' };
       if (longMaterial && !pages.length) return { error: `Choose the pages to use (up to ${MAX_QUIZ_PAGES})`, focusId: 'quiz-source-pages' };
       return { source: { method: 'pdf', materialId, pages: pages.length ? pages : undefined } };
     }
@@ -292,18 +292,26 @@ export function QuizBuilderPage() {
                 <>
                   {readyMaterials.length > 0 && (
                     <Select label="Material" id="quiz-source-material" value={materialId} onChange={(e) => { setMaterialId(e.target.value); setPages([]); }}>
-                      <option value="">Choose a PDF</option>
+                      <option value="">Choose a material</option>
                       {readyMaterials.map((m) => <option key={m.id} value={m.id}>{m.title} ({m.pageCount} pages)</option>)}
                     </Select>
                   )}
                   <div className="flex flex-wrap items-center gap-3">
-                    <input ref={fileInput} type="file" accept="application/pdf,.pdf" className="sr-only" aria-label="PDF file" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) uploadPdf.mutate(f); }} />
+                    <input ref={fileInput} type="file" accept={UPLOAD_ACCEPT} multiple className="sr-only" aria-label="File or photos" onChange={(e) => { const files = [...(e.target.files ?? [])]; e.target.value = ''; if (files.length) uploadPdf.mutate(files); }} />
                     <Button id={readyMaterials.length ? undefined : 'quiz-source-material'} variant="secondary" size="sm" icon={Upload} loading={uploadPdf.isPending} onClick={() => fileInput.current?.click()}>
-                      {readyMaterials.length ? 'Upload another PDF' : 'Upload a PDF'}
+                      Add a file or photos
                     </Button>
+                    <Button variant="ghost" size="sm" aria-expanded={pasting} onClick={() => setPasting(!pasting)}>Paste text</Button>
                     {pending && <span className="flex items-center gap-2 text-[13px] text-ink-muted"><Loader2 className="h-3.5 w-3.5 animate-spin" /> Reading {pending.title}{pending.progress.total ? ` (${pending.progress.done}/${pending.progress.total} pages)` : ''}…</span>}
                     {!readyMaterials.length && !pending && <span className="text-[12.5px] text-ink-muted">Or manage files in <Link to="/teacher/materials" className="underline">Course materials</Link>.</span>}
                   </div>
+                  {pasting && (
+                    <div className="space-y-2">
+                      <Textarea label="Text for the quiz" rows={6} value={pasted} onChange={(e) => setPasted(e.target.value)} />
+                      <Button size="sm" variant="secondary" disabled={pasted.trim().length < 200} loading={uploadPdf.isPending} onClick={() => uploadPdf.mutate(pasted, { onSuccess: () => { setPasting(false); setPasted(''); } })}>Use this text</Button>
+                      {pasted.trim().length < 200 && <p className="text-[12.5px] text-ink-muted">Paste at least 200 characters.</p>}
+                    </div>
+                  )}
                   {materialId && (longMaterial ? <PageRange key={materialId} pageCount={longMaterial.pageCount} onChange={setPages} /> : <PagePicker materialId={materialId} selected={pages} onChange={setPages} />)}
                   <p className="text-[12.5px] text-ink-muted">Questions are generated only from the text of the selected pages. Large selections are sampled to stay within budget.</p>
                 </>

@@ -4,6 +4,7 @@ import { env } from '../config/env';
 import { isDuplicateKeyError } from '../lib/errors';
 import { logger } from '../lib/logger';
 import { ExtractedPage, LearningMaterial } from '../models';
+import { extractDocumentText, type MaterialKind } from './documents';
 import { allPages, extractPdfText, lacksText, MIN_PAGE_CHARS, ocrPdfPages } from './pdf';
 import { storage } from './storage';
 
@@ -17,7 +18,8 @@ import { storage } from './storage';
 
 type Page = { n: number; text: string };
 
-function readError(err: unknown) {
+function readError(err: unknown, kind: MaterialKind) {
+  if (kind !== 'pdf') return 'The file could not be read. It may be damaged. Save it again, or paste its text instead.';
   const name = (err as { name?: string } | null)?.name;
   if (name === 'PasswordException') return 'This PDF is password-protected. Remove the password and upload it again.';
   if (name === 'InvalidPDFException') return 'The PDF could not be read. It appears to be damaged.';
@@ -25,7 +27,7 @@ function readError(err: unknown) {
 }
 
 const NO_OCR_TEXT =
-  'OCR finished but found too little readable text. Check that the scan is clear, upright and in English, or upload a searchable PDF.';
+  'OCR finished but found too little readable text. Check that the scan is clear, upright and in English or Tamil, or upload a searchable PDF.';
 
 /** Only acts on a material that is still processing, so a delete or a newer run is never overwritten. */
 const updateIfProcessing = (id: string, set: Record<string, unknown>) =>
@@ -61,15 +63,17 @@ export async function startMaterialProcessing(id: string, buf?: Buffer, selected
   const requested = claimed.requestedPages ?? [];
   const wantedOf = (count: number) => (requested.length ? requested.filter((n) => n <= count) : count <= MAX_QUIZ_PAGES ? allPages(count) : []);
   const cached = new Map((await ExtractedPage.find({ fileHash, page: requested.length ? { $in: requested } : { $lte: MAX_QUIZ_PAGES } }).lean()).map((p) => [p.page, p]));
+  const kind = (claimed.kind ?? 'pdf') as MaterialKind;
   let pageCount: number;
   let fresh: Page[];
   try {
-    const extracted = await extractPdfText(buf, (count) => wantedOf(count).filter((n) => !cached.has(n)));
+    const missing = (count: number) => wantedOf(count).filter((n) => !cached.has(n));
+    const extracted = kind === 'pdf' ? await extractPdfText(buf, missing) : await extractDocumentText(kind, buf, missing);
     pageCount = extracted.pageCount;
     fresh = extracted.pages;
   } catch (err) {
     logger.warn({ err, materialId: id }, 'pdf text extraction failed');
-    await updateIfProcessing(id, { status: 'failed', stage: null, error: readError(err) });
+    await updateIfProcessing(id, { status: 'failed', stage: null, error: readError(err, kind) });
     return;
   }
   await storePages(fileHash, fresh.map((p) => ({ ...p, method: 'text' as const })));
@@ -81,11 +85,12 @@ export async function startMaterialProcessing(id: string, buf?: Buffer, selected
 
   // Pages already read with OCR are not read again, even when they turned out to be blank.
   const targets = read.filter((p) => p.text.length < MIN_PAGE_CHARS && cached.get(p.n)?.method !== 'ocr');
-  if (!wanted.length || !lacksText(read) || !targets.length) {
+  if (kind !== 'pdf' || !wanted.length || !lacksText(read) || !targets.length) {
     const usedOcr = read.filter((p) => cached.get(p.n)?.method === 'ocr').length;
     await updateIfProcessing(id, {
       ...base,
       ...outcome(read, requested.length > 0),
+      ...(kind !== 'pdf' && lacksText(read) && !requested.length && pageCount <= MAX_QUIZ_PAGES ? { status: 'failed', error: 'This file contains too little text to write questions from.' } : {}),
       stage: null,
       extractionMethod: !read.length ? null : usedOcr === 0 ? 'text' : usedOcr === read.length ? 'ocr' : 'mixed',
       progress: { done: read.length, total: read.length },
