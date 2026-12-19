@@ -32,7 +32,7 @@ function stubApi(opts: { job?: 'fails'; pageCount?: number } = {}) {
       if (p === '/api/ai/quizzes/generate') return json(202, { data: { jobId: 'job1' } });
       if (p === '/api/ai/jobs/job1') {
         if (opts.job === 'fails') return json(200, { data: { id: 'job1', status: 'failed', cacheHit: false, warnings: [], questions: [], error: 'The AI provider’s rate limit or usage quota was reached. Wait a minute and try again.' } });
-        return json(200, { data: { id: 'job1', status: 'succeeded', cacheHit: false, warnings: [], questions: [{ questionHash: 'h1', question: 'What does photosynthesis produce?', options: [{ id: 'A', text: 'Glucose' }, { id: 'B', text: 'Nitrogen' }], correctOptionId: 'A', explanation: 'Light energy is stored as chemical energy in glucose.', topic: 'Photosynthesis', difficulty: 'Easy' }] } });
+        return json(200, { data: { id: 'job1', status: 'succeeded', cacheHit: false, bankCount: 1, warnings: [], questions: [{ questionHash: 'h1', question: 'What does photosynthesis produce?', options: [{ id: 'A', text: 'Glucose' }, { id: 'B', text: 'Nitrogen' }], correctOptionId: 'A', explanation: 'Light energy is stored as chemical energy in glucose.', topic: 'Photosynthesis', difficulty: 'Easy' }] } });
       }
       return json(404, { error: { code: 'NOT_FOUND', message: `Unexpected ${method} ${p}` } });
     }),
@@ -84,6 +84,8 @@ describe('Quiz builder: PDF generation', () => {
     await user.selectOptions(screen.getByLabelText('Written for class'), '9-10');
     await user.click(screen.getByRole('button', { name: /Generate questions/ }));
     expect(await screen.findByText('1 questions ready for review')).toBeTruthy();
+    expect(screen.getByText('1 approved, from the question bank')).toBeTruthy();
+    expect(screen.queryByText('Newly generated')).toBeNull();
     const gen = calls.find((c) => c.path === '/api/ai/quizzes/generate')!;
     expect(gen.body).toMatchObject({ subject: 'Biology', source: { method: 'pdf', materialId: 'm1', pages: [2] }, classBand: '9-10' });
     // The API key never reaches the browser: no request or response carries it.

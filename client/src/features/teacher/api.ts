@@ -82,6 +82,8 @@ export interface GenerationJobView {
   id: string;
   status: 'queued' | 'running' | 'succeeded' | 'failed';
   cacheHit: boolean;
+  /** How many of the questions are approved ones from the question bank. */
+  bankCount?: number;
   warnings: string[];
   error?: string;
   questions: Array<Omit<EditableQuestion, 'marks' | 'qid'> & { questionHash: string }>;

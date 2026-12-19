@@ -100,6 +100,8 @@ export function buildCacheKey(input: {
   model: string;
   temperature: number | null;
   cacheVersion: number;
+  /** Hashes of questions the set must not contain, because the request already has them. */
+  exclude?: string[];
 }) {
   const r = input.request;
   // Every input that changes the generated questions is part of the key. Marks per question
@@ -122,6 +124,7 @@ export function buildCacheKey(input: {
       distribution: r.source.method === 'topics' ? r.source.distribution : null,
       topics: input.topics.map((t) => ({ name: normText(t.name), count: t.count })),
       sourceHash: input.sourceHash ?? null,
+      exclude: input.exclude?.length ? [...input.exclude].sort() : undefined,
     }),
   );
 }

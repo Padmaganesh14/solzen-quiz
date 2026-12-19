@@ -390,7 +390,8 @@ export function QuizBuilderPage() {
           <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
             <div className="flex items-center gap-3">
               <h2 className="font-display text-[22px] font-semibold">{result.questions.length} questions ready for review</h2>
-              {result.cacheHit ? <Badge tone="gold"><Database className="h-3 w-3" /> Reused from cache, no AI cost</Badge> : <Badge tone="success"><CheckCircle2 className="h-3 w-3" /> Newly generated</Badge>}
+              {Boolean(result.bankCount) && <Badge tone="forest"><Database className="h-3 w-3" /> {result.bankCount} approved, from the question bank</Badge>}
+              {result.bankCount === result.questions.length ? null : result.cacheHit ? <Badge tone="gold"><Database className="h-3 w-3" /> Reused from cache, no AI cost</Badge> : <Badge tone="success"><CheckCircle2 className="h-3 w-3" /> Newly generated</Badge>}
             </div>
             <Button loading={save.isPending} onClick={form.handleSubmit((s) => save.mutate(s), focusFirstInvalidSetting)}>Save draft & edit</Button>
           </div>

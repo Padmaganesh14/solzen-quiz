@@ -10,6 +10,7 @@
     "start": "node dist/server.js",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
+    "backfill:bank": "tsx src/scripts/backfill-question-bank.ts",
     "seed": "tsx src/scripts/seed-demo.ts",
     "seed:ganesh": "tsx src/scripts/seed-ganesh-demo.ts"
   },

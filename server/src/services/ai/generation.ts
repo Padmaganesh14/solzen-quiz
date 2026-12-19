@@ -3,9 +3,10 @@ import type { Types } from 'mongoose';
 import { BLOOM_LEVELS, MAX_QUIZ_PAGES, normalizeMisconceptionTag, OPTION_IDS, questionDetails, questionSchema, type ClassBand, type Difficulty, type GenerationRequest, type QuestionInput } from '@portal/shared';
 import { AppError, badRequest, isDuplicateKeyError, notFound, serviceUnavailable, tooMany } from '../../lib/errors';
 import { logger } from '../../lib/logger';
-import { AIUsageLog, GenerationJob, LearningMaterial, Question, QuizGenerationCache } from '../../models/AI';
+import { AIUsageLog, GenerationJob, LearningMaterial, Question, QuizGenerationCache, type QuestionDoc } from '../../models/AI';
 import { Institution } from '../../models/Institution';
 import { estimateCost, getSettings } from '../settings';
+import { approvedFor } from './bank';
 import { acquire, complete, fail, heartbeat, waitForEntry } from './cache';
 import { generator, notConfiguredMessage, type GenerateParams, type RawQuestion } from './generator';
 import { buildCacheKey, normText, planTopics, PROMPT_VERSION, questionHash, selectSourceText, type TopicPlan } from './normalize';
@@ -107,6 +108,8 @@ export interface Prepared {
   pages?: number[];
   summary: string;
   truncated: boolean;
+  /** Approved bank questions the request already has; the new ones must differ from them. */
+  bank?: Array<{ questionHash: string; question: string }>;
 }
 
 export async function prepare(request: GenerationRequest, actor: Actor): Promise<Prepared> {
@@ -152,6 +155,27 @@ export async function prepare(request: GenerationRequest, actor: Actor): Promise
   return { request, scope, institutionId: scope === 'global' ? null : actor.institutionId, cacheKey, topics, sourceText, pages, summary: `${request.subject}: ${summary}`.slice(0, 200), truncated };
 }
 
+/** What is left for the cache or the AI once the bank questions are taken out of the request. Null: nothing. */
+async function shortfall(p: Prepared, bank: QuestionDoc[], actor: Actor): Promise<Prepared | null> {
+  if (!bank.length) return p;
+  const missing = p.request.questionCount - bank.length;
+  if (missing <= 0) return null;
+  const topics = p.topics.map((t) => ({ name: t.name, count: t.count - bank.filter((q) => normText(q.topic) === normText(t.name)).length })).filter((t) => t.count > 0);
+  // The AI is shown the questions to avoid. If any is private to the school, the new set stays private too.
+  const isPrivate = p.scope === 'institution' || bank.some((q) => q.scope === 'institution');
+  const request = { ...p.request, questionCount: missing };
+  const [settings, gen] = [await getSettings(), generator()];
+  return {
+    ...p,
+    request,
+    topics,
+    scope: isPrivate ? 'institution' : 'global',
+    institutionId: isPrivate ? actor.institutionId : null,
+    cacheKey: buildCacheKey({ request, topics, model: gen.model, temperature: gen.temperature, cacheVersion: settings.cacheVersion, exclude: bank.map((q) => q.questionHash) }),
+    bank: bank.map((q) => ({ questionHash: q.questionHash, question: q.question })),
+  };
+}
+
 /* ------------------------------ Generation ------------------------------ */
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -190,7 +214,7 @@ async function generateValidated(params: GenerateParams, existing = new Set<stri
   if (valid.length < target) {
     const missing = target - valid.length;
     const seen = new Set([...existing, ...valid.map((q) => q.questionHash)]);
-    const topUp = validate(await call({ ...params, count: missing, topics: params.topics.length ? [{ name: params.topics[0].name, count: missing }] : [], avoid: valid.map((q) => q.question).slice(0, 40) }), seen);
+    const topUp = validate(await call({ ...params, count: missing, topics: params.topics.length ? [{ name: params.topics[0].name, count: missing }] : [], avoid: [...valid.map((q) => q.question), ...(params.avoid ?? [])].slice(0, 40) }), seen);
     valid.push(...topUp.valid.slice(0, missing));
   }
   if (valid.length > target) valid.length = target;
@@ -234,10 +258,12 @@ export async function startGeneration(request: GenerationRequest, actor: Actor, 
     const existing = await GenerationJob.findOne({ teacherId: actor.userId, idempotencyKey: opts.idempotencyKey });
     if (existing) return existing;
   }
-  const prepared = await prepare(request, actor);
-  const cached = await QuizGenerationCache.findOne({ scope: prepared.scope, institutionId: prepared.institutionId, cacheKey: prepared.cacheKey, status: 'ready' }).select('expiresAt').lean();
-  const likelyHit = Boolean(cached && (!cached.expiresAt || cached.expiresAt > new Date()));
-  // Cache hits are free, so quotas and configuration only gate real model calls.
+  const full = await prepare(request, actor);
+  const bank = await approvedFor(request, full.topics, actor.institutionId, (await getSettings()).globalCacheEnabled);
+  const prepared = await shortfall(full, bank, actor);
+  const cached = prepared && (await QuizGenerationCache.findOne({ scope: prepared.scope, institutionId: prepared.institutionId, cacheKey: prepared.cacheKey, status: 'ready' }).select('expiresAt').lean());
+  const likelyHit = !prepared || Boolean(cached && (!cached.expiresAt || cached.expiresAt > new Date()));
+  // Bank questions and cache hits are free, so quotas and configuration only gate real model calls.
   if (!likelyHit) {
     if (!generator().configured) throw serviceUnavailable(notConfiguredMessage());
     await assertQuota(actor);
@@ -259,7 +285,7 @@ export async function startGeneration(request: GenerationRequest, actor: Actor, 
     }
     throw err;
   }
-  const p = runJob(job._id, prepared, actor, opts.correlationId).finally(() => running.delete(p));
+  const p = runJob(job._id, prepared, bank, request.questionCount, actor, opts.correlationId).finally(() => running.delete(p));
   running.add(p);
   return job;
 }
@@ -308,7 +334,8 @@ async function resolveQuestionSet(prepared: Prepared, actor: Actor, correlationI
           pages: prepared.pages,
           instructions: r.instructions,
           classBand: r.classBand,
-        });
+          avoid: prepared.bank?.map((q) => q.question).slice(0, 40),
+        }, new Set(prepared.bank?.map((q) => q.questionHash)));
         const ids = await persistQuestions(result.questions, prepared.scope, prepared.institutionId, { subject: r.subject, language: r.language });
         await complete(got.entry._id, got.token, ids, settings.cacheTtlDays);
         await logUsage({ institutionId: actor.institutionId, userId: actor.userId, model: result.model, cacheHit: false, status: 'success', inputTokens: result.inputTokens, outputTokens: result.outputTokens, durationMs: Date.now() - started, questionCount: ids.length, correlationId, feature });
@@ -327,16 +354,25 @@ async function resolveQuestionSet(prepared: Prepared, actor: Actor, correlationI
   }
 }
 
-async function runJob(jobId: Id, prepared: Prepared, actor: Actor, correlationId: string) {
+async function runJob(jobId: Id, prepared: Prepared | null, bank: QuestionDoc[], wanted: number, actor: Actor, correlationId: string) {
   await GenerationJob.updateOne({ _id: jobId }, { status: 'running' });
+  const bankIds = bank.map((q) => q._id);
+  const succeed = (set: { cacheHit: boolean; cacheId?: Id; questionIds: Id[]; warnings: string[] }) =>
+    GenerationJob.updateOne({ _id: jobId }, { status: 'succeeded', cacheHit: set.cacheHit, cacheId: set.cacheId, bankCount: bankIds.length, questionIds: [...bankIds, ...set.questionIds], warnings: set.warnings, finishedAt: new Date() });
   try {
+    if (!prepared) {
+      await logUsage({ institutionId: actor.institutionId, userId: actor.userId, model: generator().model, cacheHit: true, status: 'success', questionCount: bankIds.length, correlationId, feature: 'quiz_generation' });
+      await succeed({ cacheHit: true, questionIds: [], warnings: [] });
+      return;
+    }
     const set = await resolveQuestionSet(prepared, actor, correlationId);
-    const warnings = [...set.warnings, ...(prepared.truncated ? ['Long material was sampled to fit the generation budget.'] : [])];
-    await GenerationJob.updateOne({ _id: jobId }, { status: 'succeeded', cacheHit: set.cacheHit, cacheId: set.cacheId, questionIds: set.questionIds, warnings, finishedAt: new Date() });
+    await succeed({ ...set, warnings: [...set.warnings, ...(prepared.truncated ? ['Long material was sampled to fit the generation budget.'] : [])] });
   } catch (err) {
     const message = err instanceof AppError ? err.message : 'Question generation failed unexpectedly';
     if (!(err instanceof AppError)) logger.error({ err, correlationId }, 'generation job failed');
-    await GenerationJob.updateOne({ _id: jobId }, { status: 'failed', error: message, finishedAt: new Date() });
+    // The approved questions are still useful without the new ones.
+    if (bankIds.length) await succeed({ cacheHit: false, questionIds: [], warnings: [`Only ${bankIds.length} of ${wanted} questions are ready, from the question bank. New ones could not be written: ${message}`] });
+    else await GenerationJob.updateOne({ _id: jobId }, { status: 'failed', error: message, finishedAt: new Date() });
   }
 }
 

@@ -14,6 +14,8 @@ import { aggregateSummaries, attachNames, bestAttempts, studentSummaries } from 
 import { assignmentStatus } from '../../services/assignments';
 import { audit } from '../../services/audit';
 import { regenerateOne, startGeneration } from '../../services/ai/generation';
+import { logger } from '../../lib/logger';
+import { approveInBank } from '../../services/ai/bank';
 import { discardSchoolFeedback, feedbackReview, keepReportedFeedback, saveSchoolFeedback } from '../../services/feedback/review';
 import { bandForClass, queueFeedbackBuild } from '../../services/feedback/service';
 import { generator } from '../../services/ai/generator';
@@ -290,7 +292,7 @@ aiRouter.get(
       const byId = new Map(docs.map((d) => [d._id.toString(), d]));
       questions = job.questionIds.map((id) => byId.get(id.toString())).filter(Boolean).map((d) => fullQuestion(d!));
     }
-    ok(res, { id: job._id.toString(), status: job.status, cacheHit: job.cacheHit, warnings: job.warnings, error: job.error, questions, request: job.request });
+    ok(res, { id: job._id.toString(), status: job.status, cacheHit: job.cacheHit, bankCount: job.bankCount ?? 0, warnings: job.warnings, error: job.error, questions, request: job.request });
   }),
 );
 
@@ -621,6 +623,8 @@ teacherRouter.post(
       await quiz.save({ session });
       return v;
     });
+    // Publishing is the teacher's approval. The quiz is already live, so a failure here must not undo it.
+    await approveInBank(version.questions).catch((err) => logger.warn({ err }, 'question bank approval failed'));
     await audit(req, { action: 'quiz.published', targetType: 'Quiz', targetId: quiz._id, summary: `Published ${quiz.title} (version ${version.version})` });
     ok(res, { quiz: quizView(quiz.toObject()), version: version.version });
   }),

@@ -1,7 +1,7 @@
 import { defineConfig } from 'tsup';
 
 export default defineConfig({
-  entry: ['src/server.ts', 'src/scripts/seed-demo.ts'],
+  entry: ['src/server.ts', 'src/scripts/seed-demo.ts', 'src/scripts/backfill-question-bank.ts'],
   format: 'esm',
   target: 'node20',
   outDir: 'dist',

@@ -7,7 +7,7 @@ import { ah, escapeRegex, ok, paginate } from '../../lib/http';
 import { ctxOf, guard } from '../../middleware/auth';
 import { idParam, queryOf, validate } from '../../middleware/common';
 import { AuditLog, Class, Institution, QuizAssignment, QuizAttempt, Quiz, User } from '../../models';
-import { AIUsageLog, GenerationJob, QuizGenerationCache } from '../../models/AI';
+import { AIUsageLog, GenerationJob, Question, QuizGenerationCache } from '../../models/AI';
 import { provisionUser, publicUser } from '../../services/accounts';
 import { aiUsageDaily, aiUsageSummary, platformCounts, recentActivity } from '../../services/analytics';
 import { audit } from '../../services/audit';
@@ -302,6 +302,8 @@ adminRouter.post(
     const id = idParam(req);
     const entry = await QuizGenerationCache.findOneAndUpdate({ _id: id, status: { $ne: 'generating' } }, { status: 'invalidated', invalidatedReason: req.body.reason, reviewStatus: 'rejected' }, { new: true });
     if (!entry) throw notFound('Cache entry not found or still generating');
+    // Rejected questions must not come back through the question bank either.
+    await Question.updateMany({ _id: { $in: entry.questionIds } }, { flagged: true, flaggedReason: req.body.reason });
     await audit(req, { action: 'ai.cache_invalidated', targetType: 'QuizGenerationCache', targetId: id, institutionId: entry.institutionId, summary: `Invalidated cached question set (${entry.requestSummary ?? id})`, metadata: { reason: req.body.reason } });
     ok(res, { success: true });
   }),

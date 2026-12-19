@@ -179,7 +179,7 @@ Built in slices; each is tested and documented before the next.
 | 2.2a | PDF uploads to 20 MB, up to 50 selected pages per quiz, SHA-256 extraction reuse | Done |
 | 2.2b | Photos, DOCX, pasted text, Tamil OCR | Done |
 | 2.3a | Question details: concept, Bloom level, class band, source page | Done |
-| 2.3b | Approved questions from the question bank used first, AI only for the shortfall | Not started |
+| 2.3b | Approved questions from the question bank used first, AI only for the shortfall | Done |
 | 2.3c | Defaults (30/50/20 difficulty mix, shuffled order); settings lock when the first student starts | Not started |
 | 2.3d | True/false and numeric questions | Not started |
 | 2.4 | Teacher review of held feedback; teacher edits kept per school (decided 2026-12-19); reports (3 hide an explanation) | Done (before 2.3) |
@@ -257,6 +257,23 @@ Built in slices; each is tested and documented before the next.
 **Deployment:** no new packages, services or variables. The question prompt version is now `mcq-v3`, so question sets cached before this release are not reused: the first request for each topic calls the AI once more. Existing quizzes and the question bank are unaffected.
 
 **Known limitations:** the details are the AI's own labels and their accuracy has not been measured. For Word files and pasted text, "page" means the part shown in the page picker. If the AI writes a question that is already in the bank word for word, the bank copy and its details are used.
+
+#### Slice 2.3b: question bank first (§3)
+
+- **Approved** means a teacher has published the question without changing its text, options or answer. Publishing records this on the bank question.
+- A request by topic first takes approved questions with the same subject, topic, language, difficulty, number of options and (if chosen) class band. The AI writes only the missing ones and is told which questions to avoid. The teacher still reviews the whole quiz before publishing.
+- **Privacy:** questions made from a school's files or instructions are offered only within that school. If any of them is used in a request, the new questions written for that request stay private too.
+- If the AI is down, the approved questions are returned with a warning instead of an error.
+- Requests from a file or with instructions always need new questions, so they do not use the bank.
+- When the super admin invalidates a cached set, its questions are flagged and no longer offered.
+
+**Database** (additive): optional `approvedKey` and `approvedAt` on `questions`, with an index; `bankCount` on `generationjobs`.
+
+**API** (backward compatible): `GET /api/ai/jobs/:id` also returns `bankCount`.
+
+**Deployment:** no new packages, services or variables. Questions published before this release count as approved only after running, once and optionally, `node dist/scripts/backfill-question-bank.js` on the server. It only adds the approval and can be repeated safely. It has not been run on production.
+
+**Known limitations:** topics are matched by name, not by meaning. The same request gives the same questions, so a second quiz on a topic repeats them until the teacher regenerates or removes some. Questions a teacher wrote or edited are not added to the bank.
 
 #### Slice 2.4: teacher review, school versions, reports (§5, §8)
 

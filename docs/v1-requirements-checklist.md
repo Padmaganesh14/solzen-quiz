@@ -3,7 +3,7 @@
 Every requirement in *Solzen Quiz Portal Developer Requirements v1.0* with its current status.
 **Done** = implemented and covered by an automated test (named). **Partial** = some of it exists; the gap is stated. **Not started**. Updated at the end of each phase; see [v1-roadmap.md](v1-roadmap.md).
 
-Last updated: Phase 2, slices 2.3a and 2.4 (2026-12-19).
+Last updated: Phase 2, slices 2.3a, 2.3b and 2.4 (2026-12-19).
 
 ## §1 Product and roles
 
@@ -46,7 +46,7 @@ Last updated: Phase 2, slices 2.3a and 2.4 (2026-12-19).
 | Nothing reaches students without teacher approval | **Done** | Quizzes: draft → publish → assign (`quiz-flow.test.ts`). Practice uses approved questions only: `learning.test.ts` "never calls the AI when there are too few", "withholds unapproved AI questions…" |
 | AI suggestions for time, difficulty mix, count with one Accept | Not started | Phase 4 |
 | Defaults: 10 questions, 30/50/20 mix, feedback after submit, 1 attempt, shuffled | Partial | 1 attempt and feedback after submit are defaults; no difficulty mix or shuffling. Phases 2/4 |
-| Approved bank questions first; AI only for the shortfall | Partial | Bank exists, exact-request cache only. Phase 2 |
+| Approved bank questions first; AI only for the shortfall | **Done** (by topic name) | `question-bank.test.ts` "asks the AI only for the shortfall…", "never offers a school’s private questions to another school" |
 | Settings lock when first student starts; changes create a new version | Partial | Immutable published versions exist; no lock on first start. Phase 2 |
 
 ## §4 Readiness for the next topic

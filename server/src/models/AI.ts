@@ -28,10 +28,14 @@ const questionSchema = new Schema(
     language: String,
     flagged: { type: Boolean, default: false },
     flaggedReason: String,
+    /** Set once a teacher has published the question unchanged: normalised subject, language, difficulty and topic, for finding it again. */
+    approvedKey: String,
+    approvedAt: Date,
   },
   { timestamps: true },
 );
 questionSchema.index({ scope: 1, institutionId: 1, questionHash: 1 }, { unique: true });
+questionSchema.index({ approvedKey: 1, approvedAt: 1 }, { partialFilterExpression: { approvedKey: { $type: 'string' } } });
 export type QuestionDoc = InferSchemaType<typeof questionSchema> & { _id: Types.ObjectId };
 export const Question = model('Question', questionSchema);
 
@@ -73,6 +77,8 @@ const generationJobSchema = new Schema(
     cacheId: { type: Schema.Types.ObjectId, ref: 'QuizGenerationCache' },
     status: { type: String, enum: ['queued', 'running', 'succeeded', 'failed'], default: 'queued' },
     cacheHit: { type: Boolean, default: false },
+    /** Approved questions taken from the bank; they come first in `questionIds`. */
+    bankCount: { type: Number, default: 0 },
     request: Schema.Types.Mixed,
     questionIds: [{ type: Schema.Types.ObjectId, ref: 'Question' }],
     warnings: [String],
