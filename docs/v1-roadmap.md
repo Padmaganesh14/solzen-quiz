@@ -8,7 +8,7 @@ Requirement-by-requirement status: [v1-requirements-checklist.md](v1-requirement
 - **Upgrade, don't rebuild.** Every change is additive until a phase explicitly replaces something, and then only behind a tested migration.
 - **Existing data stays valid.** New fields are optional with defaults; no backfill is needed to deploy a phase.
 - **No fake numbers.** Dashboards show only values computed from stored records; below the minimum sample sizes (§6 fair-use) they show counts or "not enough data".
-- **Students never trigger AI.** All AI work happens when a teacher acts (generate, assign) or in background jobs.
+- **Students never trigger AI.** All AI work happens when a teacher acts (generate, assign) or in background jobs. *Known exception, older than this upgrade:* practice from mistakes can generate new questions when a student starts it, and those have no teacher approval or answer check (`services/learning/practice.ts`). Decision needed.
 - **Each phase ships on its own:** tests, typecheck and build green; documented in the phase log below.
 
 ## Phases and dependencies
@@ -167,3 +167,31 @@ Not every swap pays for itself. Ranked by how much each one is needed for a PDF 
 - Device time per question is informational and approximate in list mode; time spent after the last change to an answer is not sent.
 - Wrong-idea labels typed by a teacher are part of the prompt but, as §8 defines it, not of the cache key: the first school's wording shapes the shared explanation. Decide in Phase 2, together with whether a teacher's edit applies to every school or only their own.
 - Interim feedback shows the teacher-approved explanation, not the one-line wrong idea (§8). Wrong-idea labels are currently teacher-only by design; showing them to students is a product decision.
+
+### Phase 2: AI generation and caching (in progress)
+
+Built in slices; each is tested and documented before the next.
+
+| Slice | Scope | Status |
+|---|---|---|
+| 2.1 | Independent answer check that blocks publishing | Done |
+| 2.2 | Uploads: PDF to 20 MB / 50 pages, SHA-256 extraction reuse, photos, DOCX, pasted text, Tamil OCR | Not started |
+| 2.3 | Question details: concept, Bloom level, class band, source page; question bank used first | Not started |
+| 2.4 | Teacher review of held feedback; reports (3 hide an explanation) | Not started |
+| 2.5 | Redis locks and a separate BullMQ worker | Needs a Redis service |
+
+#### Slice 2.1: independent answer check (§3)
+
+- A separate AI call solves every AI-written question. Its prompt contains only the subject, stem and options: never the key, the explanation or the wrong-idea labels (tested).
+- Checks start in the background when a quiz is saved, up to 10 questions per call. Publishing runs any that are missing and waits at most 25 seconds.
+- Publishing is refused (`409 ANSWER_CHECK_REQUIRED`) while a solution differs from the key, finds no single right option, or could not be obtained. The teacher corrects the question or confirms the answer. A confirmation covers that exact question and answer, lapses on any edit, and is written to the audit log.
+- Solutions are stored per question without its answer, so correcting a key needs no new AI call, and the same question is solved once across schools.
+- Questions a teacher writes by hand are not checked.
+
+**Database** (additive): new collection `answerchecks` (unique `key`); optional `questions.answerConfirmedFor` on quizzes and versions.
+
+**API:** new `GET /api/teacher/quizzes/:id/answer-checks` and `POST /api/teacher/quizzes/:id/questions/:qid/confirm-answer`; `POST …/publish` can now return `409 ANSWER_CHECK_REQUIRED`. Regenerated questions include `sourceQuestionId`.
+
+**Deployment:** no new services or variables. Adds about one AI call per 10 new AI-written questions, logged as `answer_check` in AI usage.
+
+**Known limitations:** drafts created before this release are checked at their next publish. The check uses the same model as generation, so both can make the same mistake; the 99 % accuracy target (§11) still needs the 450-question test set. The checks don't count towards AI quotas.

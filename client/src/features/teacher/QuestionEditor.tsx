@@ -1,7 +1,7 @@
 import clsx from 'clsx';
 import { ArrowDown, ArrowUp, CheckCircle2, RefreshCw, Trash2 } from 'lucide-react';
-import type { Difficulty } from '@portal/shared';
-import { Badge, Button } from '@/components/ui';
+import type { AnswerCheckView, Difficulty } from '@portal/shared';
+import { Badge, Button, Notice } from '@/components/ui';
 import type { EditableQuestion } from './api';
 
 const IDS = ['A', 'B', 'C', 'D', 'E', 'F'];
@@ -33,9 +33,31 @@ interface Props {
   onRegenerate?: () => void;
   regenerating?: boolean;
   readOnly?: boolean;
+  /** How the saved answer compares with the separate check. Left out while the question has unsaved changes. */
+  check?: AnswerCheckView;
+  onConfirmAnswer?: () => void;
+  confirming?: boolean;
 }
 
-export function QuestionEditor({ index, total, value: q, onChange, onRemove, onMove, onRegenerate, regenerating, readOnly }: Props) {
+function AnswerCheckNotice({ check, answer, onConfirm, confirming }: { check: AnswerCheckView; answer: string; onConfirm?: () => void; confirming?: boolean }) {
+  if (check.status !== 'differs' && check.status !== 'failed') return null;
+  const text =
+    check.status === 'failed'
+      ? 'We couldn’t check this answer automatically. Check it yourself before you publish.'
+      : check.solvedOptionId
+        ? `We solved this question separately and got ${check.solvedOptionId}, not ${answer}. Correct the question, or confirm your answer.`
+        : 'We solved this question separately and found no single right option. Correct the question, or confirm your answer.';
+  return (
+    <div className="mt-4">
+      <Notice tone="warning" title="Check answer">
+        <p>{text}</p>
+        {onConfirm && <Button className="mt-2" size="sm" variant="secondary" loading={confirming} onClick={onConfirm}>{`Confirm ${answer} is correct`}</Button>}
+      </Notice>
+    </div>
+  );
+}
+
+export function QuestionEditor({ index, total, value: q, onChange, onRemove, onMove, onRegenerate, regenerating, readOnly, check, onConfirmAnswer, confirming }: Props) {
   const problems = questionProblems(q);
   const set = (patch: Partial<EditableQuestion>) => onChange({ ...q, ...patch });
   return (
@@ -45,6 +67,9 @@ export function QuestionEditor({ index, total, value: q, onChange, onRemove, onM
         <Badge tone="forest">{q.topic || 'No topic'}</Badge>
         <Badge>{q.difficulty}</Badge>
         <Badge>{q.marks} mark{q.marks === 1 ? '' : 's'}</Badge>
+        {check?.status === 'checking' && <Badge>Checking answer…</Badge>}
+        {check?.status === 'agrees' && <Badge tone="success">Answer checked</Badge>}
+        {check?.status === 'confirmed' && <Badge tone="success">Answer confirmed</Badge>}
         {!readOnly && (
           <div className="ml-auto flex items-center gap-1">
             <Button size="sm" variant="ghost" icon={ArrowUp} aria-label="Move up" disabled={index === 0} onClick={() => onMove(-1)} />
@@ -99,6 +124,7 @@ export function QuestionEditor({ index, total, value: q, onChange, onRemove, onM
           })}
         </div>
       </fieldset>
+      {check && <AnswerCheckNotice check={check} answer={q.correctOptionId} onConfirm={readOnly ? undefined : onConfirmAnswer} confirming={confirming} />}
 
       <div className="mt-4 grid gap-3 sm:grid-cols-[1fr_160px_110px]">
         <div className="sm:col-span-3">

@@ -3,7 +3,7 @@
 Every requirement in *Solzen Quiz Portal Developer Requirements v1.0* with its current status.
 **Done** = implemented and covered by an automated test (named). **Partial** = some of it exists; the gap is stated. **Not started**. Updated at the end of each phase; see [v1-roadmap.md](v1-roadmap.md).
 
-Last updated: Phase 1 (2026-12-19).
+Last updated: Phase 2, slice 2.1 (2026-12-19).
 
 ## §1 Product and roles
 
@@ -42,8 +42,8 @@ Last updated: Phase 1 (2026-12-19).
 | Same file (SHA-256) reuses extraction | Not started | Phase 2 |
 | Per question: stem, options, key, concept tag, Bloom level, difficulty, class band, source page | Partial | Stem, options, key, topic, difficulty. Phase 2 |
 | Wrong idea per wrong option, from common errors | Done | `misconceptionTag` (existing; `learning.test.ts`) |
-| Separate AI call solves the question; "Check answer" blocks publish | Partial | Phase 1: the feedback call also solves each question and holds back disputed feedback (`feedback.test.ts` "holds back content when the AI solves the question differently"). It sees the key, so it is not independent; the separate solver call is Phase 2. Blocking publish: Phase 2 |
-| Nothing reaches students without teacher approval | Done | Draft → publish → assign (existing; `quiz-flow.test.ts`) |
+| Separate AI call solves the question; "Check answer" blocks publish | **Done** | `answer-check.test.ts` "solves AI-written questions… without showing the solver the key", "blocks publishing when the solution differs, until the teacher confirms"; client `answer-check.test.tsx`. Accuracy itself is unmeasured (§11) |
+| Nothing reaches students without teacher approval | Partial | Quizzes: draft → publish → assign (`quiz-flow.test.ts`). Gap: student practice from mistakes can generate unapproved questions (`services/learning/practice.ts`); decision needed |
 | AI suggestions for time, difficulty mix, count with one Accept | Not started | Phase 4 |
 | Defaults: 10 questions, 30/50/20 mix, feedback after submit, 1 attempt, shuffled | Partial | 1 attempt and feedback after submit are defaults; no difficulty mix or shuffling. Phases 2/4 |
 | Approved bank questions first; AI only for the shortfall | Partial | Bank exists, exact-request cache only. Phase 2 |

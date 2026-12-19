@@ -3,8 +3,8 @@ import { Router } from 'express';
 import multer from 'multer';
 import mongoose, { Types } from 'mongoose';
 import { z } from 'zod';
-import { type ClassBand, assignQuizSchema, misconceptionQuerySchema, normalizeMisconceptionTag, dailyProblemDateQuerySchema, dailyProblemOverrideSchema, generationRequestSchema, objectIdSchema, questionSchema, quizSettingsSchema, type GenerationRequest } from '@portal/shared';
-import { badRequest, conflict, notFound } from '../../lib/errors';
+import { type ClassBand, assignQuizSchema, confirmAnswerSchema, misconceptionQuerySchema, normalizeMisconceptionTag, dailyProblemDateQuerySchema, dailyProblemOverrideSchema, generationRequestSchema, objectIdSchema, questionSchema, quizSettingsSchema, type GenerationRequest } from '@portal/shared';
+import { AppError, badRequest, conflict, notFound } from '../../lib/errors';
 import { ah, ok } from '../../lib/http';
 import { guard, tenantOf } from '../../middleware/auth';
 import { idParam, limiter, queryOf, validate } from '../../middleware/common';
@@ -16,6 +16,8 @@ import { audit } from '../../services/audit';
 import { regenerateOne, startGeneration } from '../../services/ai/generation';
 import { bandForClass, queueFeedbackBuild } from '../../services/feedback/service';
 import { generator } from '../../services/ai/generator';
+import { answerChecksFor, blockedMessage, blockingAnswerChecks, queueAnswerChecks, type CheckableQuestion } from '../../services/ai/answerCheck';
+import { questionFingerprint } from '../../services/ai/fingerprint';
 import { questionHash } from '../../services/ai/normalize';
 import { notify } from '../../services/notify';
 import { startMaterialProcessing } from '../../services/materials';
@@ -293,8 +295,8 @@ const quizView = (q: Record<string, any>, extra: Record<string, unknown> = {}) =
 });
 
 /** Validates edited questions, assigns stable ids and rejects duplicates within the quiz. */
-function buildQuizQuestions(input: Array<z.infer<typeof editableQuestion>>, existing: Array<{ qid: string }> = []) {
-  const known = new Set(existing.map((q) => q.qid));
+function buildQuizQuestions(input: Array<z.infer<typeof editableQuestion>>, existing: Array<{ qid: string; answerConfirmedFor?: string | null }> = []) {
+  const known = new Map(existing.map((q) => [q.qid, q]));
   const hashes = new Set<string>();
   return input.map((q, i) => {
     const hash = questionHash(q);
@@ -314,6 +316,8 @@ function buildQuizQuestions(input: Array<z.infer<typeof editableQuestion>>, exis
       topic: q.topic,
       difficulty: q.difficulty,
       marks: q.marks,
+      // Kept on the server; it lapses by itself when the question or its answer changes.
+      answerConfirmedFor: (q.qid && known.get(q.qid)?.answerConfirmedFor) || undefined,
     };
   });
 }
@@ -368,10 +372,13 @@ teacherRouter.post(
       source,
       generationJobId: jobId,
     });
+    void queueAnswerChecks(quiz.subjectName, checkable(quiz), ctx);
     await audit(req, { action: 'quiz.created', targetType: 'Quiz', targetId: quiz._id, summary: `Created quiz draft ${quiz.title}` });
     ok(res, { quiz: quizView(quiz.toObject()) }, 201);
   }),
 );
+
+const checkable = (quiz: { questions: unknown }) => quiz.questions as CheckableQuestion[];
 
 async function ownQuiz(req: Parameters<typeof tenantOf>[0]) {
   const ctx = tenantOf(req);
@@ -410,7 +417,38 @@ teacherRouter.patch(
     // Published versions are immutable; edits accumulate on the draft until re-published.
     quiz.hasUnpublishedChanges = true;
     await quiz.save();
+    if (questions) void queueAnswerChecks(quiz.subjectName, checkable(quiz), ctx);
     ok(res, { quiz: quizView(quiz.toObject()) });
+  }),
+);
+
+/** "Check answer": how each question's key compares with the separate AI solution. */
+teacherRouter.get(
+  '/quizzes/:id/answer-checks',
+  ah(async (req, res) => {
+    const { quiz } = await ownQuiz(req);
+    ok(res, { items: await answerChecksFor(checkable(quiz)) });
+  }),
+);
+
+/** The teacher has checked the answer. Applies to this exact question and answer; any edit asks again. */
+teacherRouter.post(
+  '/quizzes/:id/questions/:qid/confirm-answer',
+  validate(confirmAnswerSchema),
+  ah(async (req, res) => {
+    const { quiz } = await ownQuiz(req);
+    if (quiz.status === 'archived') throw conflict('Archived quizzes cannot be edited');
+    const q = quiz.questions.find((x) => x.qid === req.params.qid);
+    if (!q) throw notFound('Question not found');
+    const changed = 'This question has changed. Reload the quiz and check it again.';
+    if (q.correctOptionId !== req.body.correctOptionId) throw conflict(changed);
+    const set = await Quiz.updateOne(
+      { _id: quiz._id, questions: { $elemMatch: { qid: q.qid, questionHash: q.questionHash, correctOptionId: q.correctOptionId } } },
+      { $set: { 'questions.$.answerConfirmedFor': questionFingerprint(q as unknown as CheckableQuestion) } },
+    );
+    if (!set.matchedCount) throw conflict(changed);
+    await audit(req, { action: 'quiz.answer_confirmed', targetType: 'Quiz', targetId: quiz._id, summary: `Confirmed answer ${q.correctOptionId} for question ${quiz.questions.indexOf(q) + 1} of ${quiz.title}` });
+    ok(res, { qid: q.qid, status: 'confirmed' });
   }),
 );
 
@@ -423,7 +461,7 @@ teacherRouter.post(
     if (!target) throw notFound('Question not found');
     const job = quiz.generationJobId ? await GenerationJob.findOne({ _id: quiz.generationJobId, institutionId: ctx.institutionId }).lean() : null;
     const request = job?.request as GenerationRequest | undefined;
-    const { question } = await regenerateOne(
+    const { question, questionId } = await regenerateOne(
       { userId: ctx.userId, institutionId: ctx.institutionId },
       {
         subject: quiz.subjectName,
@@ -438,7 +476,7 @@ teacherRouter.post(
       req.requestId ?? crypto.randomUUID(),
     );
     // Returned for review; the teacher saves the quiz to keep it.
-    ok(res, { question: { ...question, qid: target.qid, marks: target.marks } });
+    ok(res, { question: { ...question, sourceQuestionId: questionId?.toString(), qid: target.qid, marks: target.marks } });
   }),
 );
 
@@ -450,6 +488,10 @@ teacherRouter.post(
     if (quiz.status === 'archived') throw conflict('Archived quizzes cannot be published');
     if (!quiz.questions.length) throw badRequest('Add at least one question before publishing');
     if (quiz.status === 'published' && !quiz.hasUnpublishedChanges) throw conflict('There are no changes to publish');
+    const blocked = await blockingAnswerChecks(quiz.subjectName, checkable(quiz), ctx);
+    if (blocked.length) throw new AppError(409, 'ANSWER_CHECK_REQUIRED', blockedMessage(blocked), { questions: blocked });
+    // The checks can take a while: never publish a copy that was edited in the meantime.
+    if (!(await Quiz.exists({ _id: quiz._id, updatedAt: quiz.updatedAt }))) throw conflict('The quiz changed while its answers were being checked. Review it and publish again.');
     const version = await mongoose.connection.transaction(async (session) => {
       const next = quiz.latestVersion + 1;
       const [v] = await QuizVersion.create(

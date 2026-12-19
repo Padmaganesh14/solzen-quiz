@@ -182,7 +182,9 @@ describe('Gemini quiz generation workflow', () => {
 
   it('review → edit → publish → assign: the full teacher workflow, institution-scoped', async () => {
     const w = await seedWorld();
-    generateContent.mockResolvedValue(reply([q(1), q(2), q(3)]));
+    // The separate answer check solves the questions; their right answer is always A.
+    const solved = { ...reply([]), text: JSON.stringify({ answers: Array.from({ length: 10 }, (_, i) => ({ number: i + 1, working: 'Solve for x.', optionId: 'A' })) }) };
+    generateContent.mockImplementation(async (r: { config: { systemInstruction: string } }) => (r.config.systemInstruction.includes('Solve every question yourself') ? solved : reply([q(1), q(2), q(3)])));
     const teacher = await loginAs('alpha.teacher', 'teacher');
     const job = await runJob(teacher, topicRequest());
     // Other teachers can't read this job's questions.

@@ -8,6 +8,7 @@ import { AppError, serviceUnavailable } from '../../lib/errors';
 import { logger } from '../../lib/logger';
 import type { TopicPlan } from './normalize';
 import { BAND_RULES, BAND_TIP_TYPES, type TipType } from '@portal/shared';
+import { buildSolvePrompt, NO_OPTION, solveOutputSchema, type SolveParams, type SolveResult } from './solver';
 import { buildFeedbackPrompt, feedbackOutputSchema, type FeedbackOutput, type FeedbackParams, type FeedbackResult } from '../feedback/prompt';
 
 export interface GenerateParams {
@@ -62,6 +63,8 @@ export interface QuizGenerator {
   advise(req: AdviceRequest): Promise<AdviceResult>;
   /** Personalised feedback for one question, class band and language (one call per cache key). */
   feedback(params: FeedbackParams): Promise<FeedbackResult>;
+  /** Solves questions independently, without the answer key ("Check answer"). */
+  solve(params: SolveParams): Promise<SolveResult>;
 }
 
 export type AiProvider = 'openai' | 'gemini' | 'mock';
@@ -203,6 +206,28 @@ class OpenAIGenerator implements QuizGenerator {
       throw providerError((err as { status?: number }).status);
     }
   }
+
+  async solve(p: SolveParams): Promise<SolveResult> {
+    if (!env.OPENAI_API_KEY) throw serviceUnavailable('AI is not configured');
+    this.client ??= new OpenAI({ apiKey: env.OPENAI_API_KEY, timeout: 120_000, maxRetries: 0 });
+    const { system, user } = buildSolvePrompt(p);
+    try {
+      const res = await this.client.responses.parse({
+        model: this.model,
+        temperature: 0,
+        input: [
+          { role: 'system', content: system },
+          { role: 'user', content: user },
+        ],
+        text: { format: zodTextFormat(solveOutputSchema, 'answer_check') },
+      });
+      if (!res.output_parsed) throw new AppError(502, 'AI_RETRYABLE', 'The AI model returned no usable answers');
+      return { answers: res.output_parsed.answers, model: res.model ?? this.model, inputTokens: res.usage?.input_tokens ?? 0, outputTokens: res.usage?.output_tokens ?? 0 };
+    } catch (err) {
+      if (err instanceof AppError) throw err;
+      throw providerError((err as { status?: number }).status);
+    }
+  }
 }
 
 const adviceSchema = z.object({ text: z.string() });
@@ -216,6 +241,7 @@ function jsonSchemaFor(schema: z.ZodType): Record<string, unknown> {
 }
 const geminiQuizSchema = jsonSchemaFor(outputSchema);
 const geminiAdviceSchema = jsonSchemaFor(adviceSchema);
+const geminiSolveSchema = jsonSchemaFor(solveOutputSchema);
 const geminiFeedbackSchema = jsonSchemaFor(feedbackOutputSchema);
 
 const BLOCK_REASONS = new Set(['SAFETY', 'RECITATION', 'BLOCKLIST', 'PROHIBITED_CONTENT', 'SPII', 'IMAGE_SAFETY']);
@@ -357,6 +383,14 @@ export class GeminiGenerator implements QuizGenerator {
       throw geminiError(err);
     }
   }
+
+  async solve(p: SolveParams): Promise<SolveResult> {
+    const { system, user } = buildSolvePrompt(p);
+    const out = await this.call(system, user, geminiSolveSchema, 0, 120_000);
+    const parsed = solveOutputSchema.safeParse(out.json);
+    if (!parsed.success) throw new AppError(502, 'AI_RETRYABLE', 'The AI model returned answers in an unexpected shape.');
+    return { answers: parsed.data.answers, model: out.model, inputTokens: out.inputTokens, outputTokens: out.outputTokens };
+  }
 }
 
 /* -------------------------------- Mock -------------------------------- */
@@ -417,6 +451,30 @@ export class MockGenerator implements QuizGenerator {
     // Deterministic: echo the first focus line of the aggregated input.
     const focus = req.user.split(/\r?\n/).find((l) => l.startsWith('- ')) ?? '- general revision';
     return { text: `[Demo] Next, focus on ${focus.slice(2).split(':')[0]}. Do your due reviews first, then a short practice set.`, model: this.model, inputTokens: 0, outputTokens: 0 };
+  }
+
+  /* Answer check (Phase 2). Solves the mock's own questions from their text, like a real solver: it never gets the key. */
+  solveCalls = 0;
+  solveRequests: SolveParams[] = [];
+  solveDelayMs = 0;
+  /** Throws a retryable provider error for the next N calls. */
+  solveFailNext = 0;
+  /** Overrides the solution for a question: an option id, NONE, or undefined for the usual one. */
+  solveAs: ((question: string) => SolveResult['answers'][number]['optionId'] | undefined) | null = null;
+
+  async solve(p: SolveParams): Promise<SolveResult> {
+    this.solveCalls++;
+    this.solveRequests.push(p);
+    if (this.solveDelayMs) await new Promise((r) => setTimeout(r, this.solveDelayMs));
+    if (this.solveFailNext > 0) {
+      this.solveFailNext--;
+      throw new AppError(502, 'AI_RETRYABLE', 'Simulated provider failure');
+    }
+    const answers = p.questions.map((q, i) => {
+      const own = q.options.find((o) => o.text.startsWith('Accurate statement'))?.id ?? NO_OPTION;
+      return { number: i + 1, working: '[Demo] working', optionId: this.solveAs?.(q.question) ?? (own as SolveResult['answers'][number]['optionId']) };
+    });
+    return { answers, model: this.model, inputTokens: 0, outputTokens: 0 };
   }
 
   /* Feedback (Phase 1). Deterministic text that satisfies the class-band rules. */

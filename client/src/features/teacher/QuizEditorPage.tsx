@@ -5,9 +5,9 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { toast } from 'sonner';
 import { CalendarCheck, Plus, Save, Send } from 'lucide-react';
-import { quizSettingsSchema } from '@portal/shared';
+import { quizSettingsSchema, type AnswerCheckView } from '@portal/shared';
 import { Badge, Button, Card, ConfirmDialog, ErrorState, Input, Modal, MultiSelect, Notice, PageHeader, Select, Skeleton, StatusBadge } from '@/components/ui';
-import { api, errorMessage } from '@/lib/api';
+import { ApiError, api, errorMessage } from '@/lib/api';
 import { formatDateTime, toLocalInput } from '@/lib/format';
 import { useTeacherLookups, type EditableQuestion, type QuizDetail, type QuizSettingsValues } from './api';
 import { blankQuestion, QuestionEditor, questionProblems } from './QuestionEditor';
@@ -88,6 +88,19 @@ export function QuizEditorPage() {
   const [publishOpen, setPublishOpen] = useState(false);
   const [assignOpen, setAssignOpen] = useState(false);
   const quiz = q.data?.quiz;
+  // A separate query: refreshing it while checks run never resets the form.
+  const checks = useQuery({
+    queryKey: ['teacher', 'quiz', id, 'answer-checks'],
+    queryFn: () => api.get<{ items: AnswerCheckView[] }>(`/teacher/quizzes/${id}/answer-checks`),
+    refetchInterval: (query) => (query.state.data?.items.some((c) => c.status === 'checking') ? 2000 : false),
+  });
+  const confirmAnswer = useMutation({
+    mutationFn: (x: EditableQuestion) => api.post(`/teacher/quizzes/${id}/questions/${x.qid}/confirm-answer`, { correctOptionId: x.correctOptionId }),
+    onSuccess: () => checks.refetch(),
+    onError: (e) => toast.error(errorMessage(e)),
+  });
+  /** The stored check describes the saved question, so it is hidden once the question is edited. */
+  const checkFor = (x: EditableQuestion) => (quiz?.questions.includes(x) ? checks.data?.items.find((c) => c.qid === x.qid) : undefined);
 
   useEffect(() => {
     if (!quiz) return;
@@ -116,7 +129,11 @@ export function QuizEditorPage() {
   const publish = useMutation({
     mutationFn: () => api.post<{ version: number }>(`/teacher/quizzes/${id}/publish`, { confirm: true }),
     onSuccess: (r) => { toast.success(`Published version ${r.version}`); setPublishOpen(false); qc.invalidateQueries({ queryKey: ['teacher'] }); },
-    onError: (e) => { toast.error(errorMessage(e)); setPublishOpen(false); },
+    onError: (e) => {
+      toast.error(errorMessage(e));
+      setPublishOpen(false);
+      if (e instanceof ApiError && e.code === 'ANSWER_CHECK_REQUIRED') void checks.refetch();
+    },
   });
   const regenerate = async (qid: string) => {
     if (dirty) return toast.message('Save your changes before regenerating a question');
@@ -178,6 +195,9 @@ export function QuizEditorPage() {
               }}
               onRegenerate={question.qid && lookups.data?.aiConfigured ? () => regenerate(question.qid!) : undefined}
               regenerating={regenerating === question.qid}
+              check={checkFor(question)}
+              onConfirmAnswer={() => confirmAnswer.mutate(question)}
+              confirming={confirmAnswer.isPending && confirmAnswer.variables?.qid === question.qid}
             />
           ))}
           {!readOnly && (

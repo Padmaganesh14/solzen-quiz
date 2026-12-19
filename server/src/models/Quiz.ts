@@ -17,6 +17,8 @@ export const quizQuestionSchema = new Schema(
     topic: { type: String, required: true },
     difficulty: { type: String, enum: DIFFICULTIES, required: true },
     marks: { type: Number, required: true },
+    /** Fingerprint of the question and answer the teacher confirmed ("Check answer"). Any edit changes the fingerprint, so it lapses. */
+    answerConfirmedFor: { type: String },
   },
   { _id: false },
 );

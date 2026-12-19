@@ -77,6 +77,21 @@ export const questionSchema = z
   });
 export type QuestionInput = z.infer<typeof questionSchema>;
 
+/**
+ * "Check answer": whether a separate AI solution agrees with a question's answer key.
+ * differs / failed / checking / unchecked block publishing until the teacher corrects or confirms the answer.
+ */
+export const ANSWER_CHECK_STATUSES = ['not_needed', 'unchecked', 'checking', 'agrees', 'differs', 'failed', 'confirmed'] as const;
+export type AnswerCheckStatus = (typeof ANSWER_CHECK_STATUSES)[number];
+export interface AnswerCheckView {
+  qid: string;
+  status: AnswerCheckStatus;
+  /** With `differs`: the option the check chose, or null when it found no single right option. */
+  solvedOptionId?: string | null;
+}
+/** The answer the teacher saw when confirming; refused if the saved question has another one. */
+export const confirmAnswerSchema = z.object({ correctOptionId: z.enum(OPTION_IDS) });
+
 export const generationSourceSchema = z.discriminatedUnion('method', [
   z.object({
     method: z.literal('pdf'),
