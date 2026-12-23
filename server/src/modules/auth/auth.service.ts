@@ -18,7 +18,8 @@ const MAX_FAILURES = 5;
 const LOCK_MINUTES = 15;
 const SHORT_SESSION_MS = 24 * 3600 * 1000;
 const LONG_SESSION_MS = 30 * 24 * 3600 * 1000;
-const GENERIC_LOGIN_ERROR = 'Invalid username, password or role';
+const GENERIC_LOGIN_ERROR = 'Invalid username or password';
+const GENERIC_LOGIN_ERROR_WITH_ROLE = 'Invalid username, password or role';
 
 const baseCookie = () => ({ httpOnly: true, secure: env.COOKIE_SECURE, sameSite: 'lax' as const });
 
@@ -96,12 +97,14 @@ async function assertInstitutionActive(user: { role: string; institutionId?: Typ
 export async function loginWithPassword(
   req: Request,
   res: Response,
-  input: { role: Role; username: string; password: string; rememberMe: boolean },
+  input: { role?: Role; username: string; password: string; rememberMe: boolean },
 ) {
+  // Depends only on what was sent, never on the account, so it reveals nothing about it.
+  const loginError = input.role ? GENERIC_LOGIN_ERROR_WITH_ROLE : GENERIC_LOGIN_ERROR;
   const user = await User.findOne({ username: input.username }).select('+passwordHash +failedLoginCount +lockedUntil');
   if (!user || !user.passwordHash) {
     await dummyVerify(input.password);
-    throw unauthorized(GENERIC_LOGIN_ERROR);
+    throw unauthorized(loginError);
   }
   if (user.lockedUntil && user.lockedUntil > new Date()) {
     // Tell the client exactly how long to wait so it can show a countdown instead of guessing.
@@ -111,13 +114,13 @@ export async function loginWithPassword(
     throw new AppError(423, 'LOCKED', `Too many failed attempts. Try again in ${minutes} minute${minutes === 1 ? '' : 's'} or reset your password.`, { retryAfterSeconds });
   }
   const valid = await verifyPassword(user.passwordHash, input.password);
-  // The selected role is a UX hint only: a mismatch is treated exactly like a wrong password.
-  if (!valid || user.role !== input.role) {
+  // The role always comes from the account. If a client sends one, a mismatch counts as a wrong password.
+  if (!valid || (input.role && user.role !== input.role)) {
     const failures = (user.failedLoginCount ?? 0) + 1;
     user.failedLoginCount = failures >= MAX_FAILURES ? 0 : failures;
     if (failures >= MAX_FAILURES) user.lockedUntil = new Date(Date.now() + LOCK_MINUTES * 60_000);
     await user.save();
-    throw unauthorized(GENERIC_LOGIN_ERROR);
+    throw unauthorized(loginError);
   }
   if (user.status !== 'active') throw new AppError(403, 'ACCOUNT_INACTIVE', 'This account is not active. Contact your institution.');
   await assertInstitutionActive(user);

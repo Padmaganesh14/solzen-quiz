@@ -5,7 +5,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { MAX_PDF_MB, MAX_PHOTOS, MAX_QUIZ_PAGES } from '@portal/shared';
 import { isPhoto, UPLOAD_ACCEPT, uploadBody, uploadProblem } from '@/lib/uploads';
 import { toast } from 'sonner';
-import { AlertTriangle, BarChart3, Loader2, RotateCcw, ScanText, CalendarCheck, CheckCircle2, ClipboardList, Eye, FileText, GraduationCap, Plus, Shapes, Target, Trash2, Upload } from 'lucide-react';
+import { BarChart3, Loader2, RotateCcw, ScanText, CalendarCheck, CheckCircle2, ClipboardList, Eye, FileText, GraduationCap, Plus, Target, Trash2, Upload } from 'lucide-react';
 import { AccuracyList, ChartCard } from '@/components/charts';
 import { Badge, Button, Card, ConfirmDialog, DataTable, EmptyState, ErrorState, Input, Modal, Notice, PageHeader, SearchInput, Select, Skeleton, StatCard, StatusBadge, type Column } from '@/components/ui';
 import { api, errorMessage } from '@/lib/api';
@@ -13,66 +13,6 @@ import { formatDate, formatDateTime, formatRelative, pct } from '@/lib/format';
 import { ProgressView, type Progress } from '@/features/common/ProgressView';
 import { useTeacherLookups, type Material } from './api';
 import { AssignModal } from './QuizEditorPage';
-
-/* -------------------------------- Dashboard -------------------------------- */
-
-interface Overview {
-  counts: { classes: number; students: number; quizzes: number; pendingAssessments: number };
-  completionRate: number | null;
-  averageScore: number | null;
-  needsSupport: Array<{ studentId: string; fullName: string; reason?: string }>;
-  upcoming: Array<{ id: string; title: string; dueAt: string; assigned: number; completed: number }>;
-}
-
-export function TeacherDashboard() {
-  const q = useQuery({ queryKey: ['teacher', 'overview'], queryFn: () => api.get<Overview>('/teacher/overview') });
-  const lookups = useTeacherLookups();
-  const d = q.data;
-  return (
-    <>
-      <PageHeader title="Teaching overview" description="Your classes, assessments in progress and learners who may need support." actions={<Link to="/teacher/quizzes/create"><Button icon={Plus}>Create quiz</Button></Link>} />
-      {q.error ? <ErrorState message={errorMessage(q.error)} onRetry={() => q.refetch()} /> : (
-        <div className="space-y-6">
-          <div className="grid grid-cols-2 gap-3 xl:grid-cols-6">
-            <StatCard label="Classes" value={d?.counts.classes} icon={Shapes} loading={q.isLoading} />
-            <StatCard label="Students taught" value={d?.counts.students} icon={GraduationCap} loading={q.isLoading} />
-            <StatCard label="Quizzes created" value={d?.counts.quizzes} icon={ClipboardList} loading={q.isLoading} />
-            <StatCard label="Open assessments" value={d?.counts.pendingAssessments} icon={CalendarCheck} loading={q.isLoading} tone="gold" />
-            <StatCard label="Completion rate" value={pct(d?.completionRate)} icon={CheckCircle2} loading={q.isLoading} tone="gold" />
-            <StatCard label="Average score" value={pct(d?.averageScore)} icon={Target} loading={q.isLoading} tone="gold" />
-          </div>
-          {lookups.data && lookups.data.classes.length === 0 && <Notice tone="warning" title="No classes assigned">Ask your institution to assign you to a class before you can assign quizzes.</Notice>}
-          <div className="grid gap-6 lg:grid-cols-2">
-            <Card title="Open assessments" action={<Link to="/teacher/assignments" className="text-[13px] font-medium text-forest hover:underline">View all</Link>}>
-              {q.isLoading ? <Skeleton className="h-32" /> : d?.upcoming.length ? (
-                <ul className="divide-y divide-line">
-                  {d.upcoming.map((a) => (
-                    <li key={a.id} className="flex items-center justify-between gap-3 py-2.5">
-                      <div className="min-w-0"><Link to={`/teacher/analytics?assignment=${a.id}`} className="truncate font-medium text-forest hover:underline">{a.title}</Link><p className="text-[12.5px] text-ink-muted">Due {formatDateTime(a.dueAt)}</p></div>
-                      <span className="shrink-0 text-[13.5px] tabular-nums text-ink-soft">{a.completed}/{a.assigned} done</span>
-                    </li>
-                  ))}
-                </ul>
-              ) : <EmptyState icon={CalendarCheck} title="Nothing open right now" description="Assign a published quiz to a class to see progress here." />}
-            </Card>
-            <Card title="Students who may need support" description="Average below 50% or two or more overdue quizzes">
-              {q.isLoading ? <Skeleton className="h-32" /> : d?.needsSupport.length ? (
-                <ul className="divide-y divide-line">
-                  {d.needsSupport.map((s) => (
-                    <li key={s.studentId} className="flex items-center justify-between gap-3 py-2.5 text-[14px]">
-                      <span className="flex items-center gap-2"><AlertTriangle className="h-4 w-4 text-warning" aria-hidden />{s.fullName}</span>
-                      <Badge tone="warning">{s.reason}</Badge>
-                    </li>
-                  ))}
-                </ul>
-              ) : <EmptyState icon={CheckCircle2} title="No one flagged" />}
-            </Card>
-          </div>
-        </div>
-      )}
-    </>
-  );
-}
 
 /* -------------------------------- Materials -------------------------------- */
 
@@ -402,10 +342,19 @@ interface StudentRow { id: string; fullName: string; username: string; status: s
 
 export function TeacherStudentsPage() {
   const lookups = useTeacherLookups();
-  const [classId, setClassId] = useState('');
+  // `?class=<id>` preselects a class and `?student=<id>` opens that student's progress (links from the dashboard).
+  const [params, setParams] = useSearchParams();
+  const [classId, setClassId] = useState(() => params.get('class') ?? '');
   const [search, setSearch] = useState('');
   const [detail, setDetail] = useState<StudentRow | null>(null);
   const q = useQuery({ queryKey: ['teacher', 'students', classId], queryFn: () => api.get<{ items: StudentRow[] }>('/teacher/students', { classId }) });
+  const wanted = params.get('student');
+  useEffect(() => {
+    if (!wanted || !q.data) return;
+    const row = q.data.items.find((s) => s.id === wanted);
+    if (row) setDetail(row);
+    setParams((p) => { const n = new URLSearchParams(p); n.delete('student'); return n; }, { replace: true });
+  }, [wanted, q.data, setParams]);
   const progress = useQuery({ queryKey: ['teacher', 'progress', detail?.id], queryFn: () => api.get<{ progress: Progress }>(`/teacher/students/${detail!.id}/progress`), enabled: Boolean(detail) });
   const rows = q.data?.items.filter((s) => !search || `${s.fullName} ${s.username}`.toLowerCase().includes(search.toLowerCase()));
   const columns: Column<StudentRow>[] = [

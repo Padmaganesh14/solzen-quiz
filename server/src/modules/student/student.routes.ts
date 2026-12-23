@@ -1,13 +1,15 @@
 import { Router, type Request } from 'express';
 import { Types } from 'mongoose';
+import multer from 'multer';
 import { type OptionId, answerSchema, checkAnswerSchema, reportFeedbackSchema, resultQuerySchema, translationQuerySchema, EXAM_SESSION_HEADER, navigateSchema, reviewMarkSchema, startAttemptSchema, violationSchema, dailyProblemAnswerSchema, flashcardGradeSchema, flashcardQuerySchema, practiceAnswerSchema, reviewAnswerSchema, startPracticeSchema, startRevisionSchema, xpHistoryQuerySchema } from '@portal/shared';
-import { badRequest, conflict, isDuplicateKeyError, notFound } from '../../lib/errors';
+import { AppError, badRequest, conflict, isDuplicateKeyError, notFound } from '../../lib/errors';
 import { ah, ok } from '../../lib/http';
 import { guard, tenantOf, type AuthContext } from '../../middleware/auth';
 import { idParam, limiter, queryOf, validate } from '../../middleware/common';
 import { Class, DailyProblem, DailyProblemResponse, Enrollment, QuizAssignment, QuizAttempt, QuizVersion, Subject, User } from '../../models';
 import { publicUser } from '../../services/accounts';
 import { audit } from '../../services/audit';
+import { MAX_AVATAR_BYTES, MAX_AVATAR_MB, readAvatar, removeAvatar, saveAvatar } from '../../services/avatar';
 import { answerCheck, attemptView, checkSession, translationsView, examPolicyOf, expireIfNeeded, finalizeAttempt, GRACE_MS, markForReview, myAttempt, navigate, recordViolation, reportExplanation, resultView, resumeExam, saveAnswer, startExam, versionOf } from '../../services/exam';
 import { studentProgress } from '../../services/progress';
 import { answerPractice, answerReview, dueReviews, flashcards, getSession, gradeFlashcard, masteryFor, recentSessions, recommendationFor, startAdaptive, startRevision, studyPlanFor, weakTopicsOf } from '../../services/learning';
@@ -306,6 +308,51 @@ studentRouter.get(
       Subject.find({ _id: { $in: user?.subjectIds ?? [] }, institutionId: ctx.institutionId }).select('name').lean(),
     ]);
     ok(res, { user: publicUser(user!), classes: classes.map((c) => c.name), subjects: subjects.map((s) => s.name) });
+  }),
+);
+
+/* ------------------------------ Profile photo ------------------------------ */
+// Always the signed-in student's own photo: these routes take no id, so there is nothing to tamper with.
+
+const photoUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_AVATAR_BYTES, files: 1, fields: 0 } }).single('photo');
+const photoLimiter = limiter({ windowMs: 60 * 60_000, max: 30, key: (req) => `profile-photo:${tenantOf(req).userId.toString()}`, message: 'You have changed your photo many times. Try again later.' });
+const photoTooLarge = () => new AppError(413, 'TOO_LARGE', `Photos can be up to ${MAX_AVATAR_MB} MB`);
+
+studentRouter.get(
+  '/profile/photo',
+  ah(async (req, res) => {
+    const photo = await readAvatar(tenantOf(req));
+    // Never kept by the browser: students may share a computer.
+    res.setHeader('Cache-Control', 'private, no-store');
+    if (!photo) return void res.status(204).end();
+    res.setHeader('Content-Type', 'image/jpeg');
+    res.send(photo);
+  }),
+);
+
+studentRouter.put(
+  '/profile/photo',
+  photoLimiter,
+  (req, res, next) => {
+    // The upload is held in memory, so an oversized request is refused before it is read.
+    if (Number(req.get('content-length')) > MAX_AVATAR_BYTES + 64 * 1024) return next(photoTooLarge());
+    photoUpload(req, res, (err: unknown) => {
+      if (err instanceof multer.MulterError) return next(err.code === 'LIMIT_FILE_SIZE' ? photoTooLarge() : badRequest('Choose one photo to upload'));
+      next(err);
+    });
+  },
+  ah(async (req, res) => {
+    if (!req.file) throw badRequest('Choose a photo to upload');
+    await saveAvatar(tenantOf(req), req.file.buffer);
+    ok(res, { success: true });
+  }),
+);
+
+studentRouter.delete(
+  '/profile/photo',
+  ah(async (req, res) => {
+    await removeAvatar(tenantOf(req));
+    ok(res, { success: true });
   }),
 );
 

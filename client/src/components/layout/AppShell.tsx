@@ -9,7 +9,7 @@ import { useAuth } from '@/lib/auth';
 import { api } from '@/lib/api';
 import { formatRelative } from '@/lib/format';
 
-function initialsOf(name: string) {
+export function initialsOf(name: string) {
   return name
     .split(/\s+/)
     .slice(0, 2)
@@ -97,7 +97,7 @@ const NOTIFICATION_ICONS: Record<string, { icon: LucideIcon; className: string }
   level_up: { icon: Rocket, className: 'bg-forest-50 text-forest' },
 };
 
-function Notifications() {
+export function Notifications() {
   const [open, setOpen] = useState(false);
   const qc = useQueryClient();
   const navigate = useNavigate();
@@ -236,13 +236,14 @@ function useCurrentTitle() {
 }
 
 export function AppShell() {
+  const { user } = useAuth();
   const [drawer, setDrawer] = useState(false);
   const { section, sectionTo, isRoot } = useCurrentTitle();
   const { pathname } = useLocation();
   useEffect(() => setDrawer(false), [pathname]);
 
   return (
-    <div className="min-h-screen bg-ivory">
+    <div data-campus={user?.role === 'institution' || undefined} className="min-h-screen bg-ivory">
       <a href="#main" className="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-50 focus:rounded-md focus:bg-white focus:px-3 focus:py-2">
         Skip to content
       </a>

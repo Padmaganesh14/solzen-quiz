@@ -15,6 +15,29 @@ describe('authentication', () => {
     expect(me.body.data.user.username).toBe('alpha.teacher');
   });
 
+  it.each([
+    ['alpha.s1', 'student'],
+    ['alpha.teacher', 'teacher'],
+    ['alpha.office', 'institution'],
+    ['admin', 'admin'],
+  ])('signs %s in without a role and returns the account role %s', async (username, role) => {
+    await seedWorld();
+    const c = await client();
+    const res = await c.post('/api/auth/login', { username, password: PASSWORD }).expect(200);
+    expect(res.body.data.user.role).toBe(role);
+    const areas = { student: '/api/student/overview', teacher: '/api/teacher/overview', institution: '/api/institution/overview', admin: '/api/admin/analytics' };
+    for (const [area, url] of Object.entries(areas)) await c.get(url).expect(area === role ? 200 : 403);
+  });
+
+  it('gives the same error for a wrong password and an unknown username, without mentioning a role', async () => {
+    await seedWorld();
+    const c = await client();
+    const wrong = await c.post('/api/auth/login', { username: 'alpha.teacher', password: 'wrong-password-1' }).expect(401);
+    const unknown = await c.post('/api/auth/login', { username: 'nobody.here', password: 'wrong-password-1' }).expect(401);
+    expect(wrong.body.error.message).toBe('Invalid username or password');
+    expect(unknown.body.error.message).toBe(wrong.body.error.message);
+  });
+
   it('rejects a role that does not match the account with the generic error', async () => {
     await seedWorld();
     const c = await client();

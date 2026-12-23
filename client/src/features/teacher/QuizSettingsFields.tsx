@@ -161,7 +161,11 @@ function DurationField({ form }: { form: UseFormReturn<QuizSettingsValues> }) {
 }
 
 /** Assessment policy fields shared by the builder and the editor. */
-export function QuizSettingsFields({ form, lookups, showDifficulty = true, totalMarks }: { form: UseFormReturn<QuizSettingsValues>; lookups?: TeacherLookups; showDifficulty?: boolean; totalMarks?: number }) {
+/**
+ * `hideEssentials`: the quiz composer asks for title, subject, time limit and attempts itself, so
+ * its Advanced settings show only the remaining fields. The editor shows everything (default).
+ */
+export function QuizSettingsFields({ form, lookups, showDifficulty = true, totalMarks, hideEssentials = false }: { form: UseFormReturn<QuizSettingsValues>; lookups?: TeacherLookups; showDifficulty?: boolean; totalMarks?: number; hideEssentials?: boolean }) {
   const { register, formState, watch, setValue } = form;
   const e = formState.errors;
   const immediate = watch('immediateFeedback');
@@ -177,8 +181,8 @@ export function QuizSettingsFields({ form, lookups, showDifficulty = true, total
   const passing = watch('passingPercentage');
   return (
     <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-      <Input label="Quiz title" id="quiz-title" required className="sm:col-span-2 lg:col-span-4" error={e.title?.message} {...register('title')} />
-      <SubjectField form={form} lookups={lookups} className="sm:col-span-2" />
+      {!hideEssentials && <Input label="Quiz title" id="quiz-title" required className="sm:col-span-2 lg:col-span-4" error={e.title?.message} {...register('title')} />}
+      {!hideEssentials && <SubjectField form={form} lookups={lookups} className="sm:col-span-2" />}
       <Input label="Language" error={e.language?.message} {...register('language')} />
       {showDifficulty ? (
         <Select label="Difficulty" {...register('difficulty')}>
@@ -190,8 +194,8 @@ export function QuizSettingsFields({ form, lookups, showDifficulty = true, total
       ) : <div />}
       <Input label="Marks per question" type="number" step="0.25" min={0.25} error={e.marksPerQuestion?.message} {...register('marksPerQuestion', { valueAsNumber: true })} />
       <Input label="Negative marking" hint="Marks deducted per wrong answer (0 = off)" type="number" step="0.25" min={0} error={e.negativeMarking?.message} {...register('negativeMarking', { valueAsNumber: true })} />
-      <DurationField form={form} />
-      <Input label="Maximum attempts" type="number" min={1} max={20} error={e.maxAttempts?.message} {...register('maxAttempts', { valueAsNumber: true })} />
+      {!hideEssentials && <DurationField form={form} />}
+      {!hideEssentials && <Input label="Maximum attempts" type="number" min={1} max={20} error={e.maxAttempts?.message} {...register('maxAttempts', { valueAsNumber: true })} />}
       <Select label="Question display" className="sm:col-span-2" disabled={sequential} hint={sequential ? 'Sequential examinations show one question at a time.' : undefined} {...register('displayMode')}>
         <option value="one">One question at a time</option>
         <option value="list">All questions on one page</option>

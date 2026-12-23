@@ -13,6 +13,7 @@ import { formatDateTime, toLocalInput } from '@/lib/format';
 import { useTeacherLookups, type EditableQuestion, type QuizDetail, type QuizSettingsValues } from './api';
 import { blankNumericQuestion, blankQuestion, QuestionEditor, questionProblems } from './QuestionEditor';
 import { QuizSettingsFields } from './QuizSettingsFields';
+import { clearPlan, loadPlan } from './create/helpers';
 
 export function AssignModal({ quizId, title, open, onClose }: { quizId: string; title: string; open: boolean; onClose: () => void }) {
   const qc = useQueryClient();
@@ -22,6 +23,8 @@ export function AssignModal({ quizId, title, open, onClose }: { quizId: string; 
   const [selected, setSelected] = useState<string[]>([]);
   const [startAt, setStartAt] = useState(toLocalInput(new Date()));
   const [dueAt, setDueAt] = useState(toLocalInput(new Date(Date.now() + 7 * 86400_000)));
+  // What the teacher chose while creating the quiz. It only fills in the form; nothing is assigned until they confirm.
+  const [prefilled, setPrefilled] = useState<{ classId: string | null; dueAt: string | null } | null>(null);
   const students = useQuery({
     queryKey: ['teacher', 'students', classId],
     queryFn: () => api.get<{ items: Array<{ id: string; fullName: string; username: string; status: string }> }>('/teacher/students', { classId }),
@@ -29,12 +32,22 @@ export function AssignModal({ quizId, title, open, onClose }: { quizId: string; 
   });
   // Classes are set up by the institution, possibly after this page loaded: always fetch fresh ones on open.
   const refetchLookups = lookups.refetch;
-  useEffect(() => { if (open) { setClassId(''); setMode('class'); setSelected([]); void refetchLookups(); } }, [open, refetchLookups]);
+  useEffect(() => {
+    if (!open) return;
+    const plan = loadPlan(quizId);
+    setPrefilled(plan);
+    setClassId(plan?.classId ?? '');
+    if (plan?.dueAt) setDueAt(toLocalInput(new Date(plan.dueAt)));
+    setMode('class');
+    setSelected([]);
+    void refetchLookups();
+  }, [open, quizId, refetchLookups]);
   const assign = useMutation({
     mutationFn: () => api.post<{ id: string; assigned: number; skipped: number }>(`/teacher/quizzes/${quizId}/assign`, { classId, studentIds: mode === 'selected' ? selected : undefined, startAt: new Date(startAt).toISOString(), dueAt: new Date(dueAt).toISOString() }),
     onSuccess: (r) => {
       const n = (k: number) => `${k} student${k === 1 ? '' : 's'}`;
       toast.success(`Quiz assigned to ${n(r.assigned)}. They have been notified.${r.skipped ? ` ${n(r.skipped)} already had it open and ${r.skipped === 1 ? 'was' : 'were'} skipped.` : ''}`);
+      clearPlan(quizId);
       qc.invalidateQueries({ queryKey: ['teacher'] });
       onClose();
     },
@@ -43,7 +56,8 @@ export function AssignModal({ quizId, title, open, onClose }: { quizId: string; 
   const classes = lookups.data?.classes ?? [];
   const chosen = classes.find((c) => c.id === classId);
   const noClasses = lookups.isSuccess && classes.length === 0;
-  const invalid = !classId || (mode === 'selected' && !selected.length) || new Date(dueAt) <= new Date(startAt) || chosen?.studentCount === 0;
+  const fromPlan = [prefilled?.classId && prefilled.classId === chosen?.id && 'class', prefilled?.dueAt && 'deadline'].filter(Boolean).join(' and ');
+  const invalid = !chosen || (mode === 'selected' && !selected.length) || new Date(dueAt) <= new Date(startAt) || chosen?.studentCount === 0;
   return (
     <Modal open={open} onClose={onClose} title="Assign quiz" description={title} footer={<><Button variant="secondary" onClick={onClose}>Cancel</Button><Button loading={assign.isPending} disabled={invalid} onClick={() => assign.mutate()}>Assign</Button></>}>
       <div className="space-y-4">
@@ -57,7 +71,8 @@ export function AssignModal({ quizId, title, open, onClose }: { quizId: string; 
             Quizzes are assigned to classes. Ask your institution administrator to add you as a teacher of a class (Institution → Classes) and enrol its students, then open this dialog again.
           </Notice>
         )}
-        <Select label="Class" value={classId} disabled={!classes.length} onChange={(e) => { setClassId(e.target.value); setSelected([]); }} error={chosen?.studentCount === 0 ? 'This class has no students enrolled yet' : undefined}>
+        {fromPlan && <p className="text-[13px] text-ink-muted">The {fromPlan} you chose when creating this quiz {fromPlan.includes(' and ') ? 'are' : 'is'} filled in. Check before assigning.</p>}
+        <Select label="Class" value={chosen ? classId : ''} disabled={!classes.length} onChange={(e) => { setClassId(e.target.value); setSelected([]); }} error={chosen?.studentCount === 0 ? 'This class has no students enrolled yet' : undefined}>
           <option value="">{lookups.isLoading ? 'Loading classes…' : noClasses ? 'No classes available' : 'Choose a class'}</option>
           {classes.map((c) => <option key={c.id} value={c.id}>{c.name} ({c.studentCount} student{c.studentCount === 1 ? '' : 's'})</option>)}
         </Select>

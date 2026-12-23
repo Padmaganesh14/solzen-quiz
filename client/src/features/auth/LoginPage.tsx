@@ -2,31 +2,15 @@ import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 
 import { Navigate, useLocation, useNavigate } from 'react-router-dom';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
-import { useQuery } from '@tanstack/react-query';
-import { GoogleLogin, GoogleOAuthProvider } from '@react-oauth/google';
 import { toast } from 'sonner';
 import type { z } from 'zod';
-import clsx from 'clsx';
-import { AlertCircle, ArrowRight, Building2, Check, Clock, GraduationCap, KeyRound, Lock, Presentation, ShieldCheck, User, type LucideIcon } from 'lucide-react';
-import { loginSchema, ROLE_HOME, type LoginInput, type Role, type SessionUser } from '@portal/shared';
-import { Button, Checkbox, Input, PasswordInput } from '@/components/ui';
+import { AlertCircle, ArrowRight, Clock, KeyRound, Lock, ShieldCheck, User } from 'lucide-react';
+import { loginSchema, ROLE_HOME, type LoginInput, type SessionUser } from '@portal/shared';
+import { Button, Input, PasswordInput } from '@/components/ui';
 import { Brand, BrandMark, APP_NAME } from '@/components/layout/Brand';
-import { api, ApiError, errorMessage } from '@/lib/api';
+import { ApiError } from '@/lib/api';
 import { useAuth } from '@/lib/auth';
-import { ForgotPasswordModal } from './ForgotPasswordModal';
 import { LoginIllustration } from './LoginIllustration';
-
-const ROLE_OPTIONS: Array<{ role: Role; label: string; hint: string; icon: LucideIcon }> = [
-  { role: 'student', label: 'Student', hint: 'Quizzes & progress', icon: GraduationCap },
-  { role: 'teacher', label: 'Teacher', hint: 'Classes & assessments', icon: Presentation },
-  { role: 'institution', label: 'Institution', hint: 'Centre management', icon: Building2 },
-  { role: 'admin', label: 'Admin', hint: 'Platform operations', icon: ShieldCheck },
-];
-
-interface AuthConfig {
-  googleClientId: string | null;
-  passwordResetByEmail: boolean;
-}
 
 export function homeFor(user: SessionUser) {
   return user.mustChangePassword ? '/change-password' : ROLE_HOME[user.role];
@@ -56,141 +40,54 @@ function useCountdown(until: number | null) {
   return left;
 }
 
-function RoleSelector({ value, onChange, disabled }: { value: Role; onChange: (r: Role) => void; disabled?: boolean }) {
-  const refs = useRef<Array<HTMLButtonElement | null>>([]);
-  // Standard radiogroup keyboard model: arrows move and select, Tab leaves the group.
-  const onKeyDown = (e: KeyboardEvent<HTMLButtonElement>, idx: number) => {
-    const step = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
-    let next = step !== undefined ? (idx + step + ROLE_OPTIONS.length) % ROLE_OPTIONS.length : -1;
-    if (e.key === 'Home') next = 0;
-    if (e.key === 'End') next = ROLE_OPTIONS.length - 1;
-    if (next < 0) return;
-    e.preventDefault();
-    onChange(ROLE_OPTIONS[next].role);
-    refs.current[next]?.focus();
-  };
-  return (
-    <div role="radiogroup" aria-labelledby="role-label" className="grid grid-cols-2 gap-2.5">
-      {ROLE_OPTIONS.map(({ role, label, hint, icon: Icon }, idx) => {
-        const active = value === role;
-        return (
-          <button
-            key={role}
-            ref={(el) => {
-              refs.current[idx] = el;
-            }}
-            type="button"
-            role="radio"
-            aria-checked={active}
-            aria-describedby={`role-hint-${role}`}
-            tabIndex={active ? 0 : -1}
-            disabled={disabled}
-            onClick={() => onChange(role)}
-            onKeyDown={(e) => onKeyDown(e, idx)}
-            className={clsx(
-              'group relative flex min-h-[64px] flex-col items-start gap-2 rounded-xl border p-3 text-left',
-              'transition-[background-color,border-color,box-shadow,transform] duration-150 ease-out active:scale-[0.985] disabled:cursor-not-allowed disabled:opacity-60',
-              'sm:flex-row sm:items-center sm:gap-3',
-              active
-                ? 'border-forest bg-forest text-white shadow-[0_6px_20px_-8px_rgba(18,62,53,0.55)]'
-                : 'border-line bg-white text-ink hover:border-forest-500/35 hover:bg-forest-50/50 hover:shadow-soft',
-            )}
-          >
-            <span
-              className={clsx(
-                'grid h-9 w-9 shrink-0 place-items-center rounded-lg transition-colors duration-150',
-                active ? 'bg-white/10 text-gold' : 'bg-forest-50 text-forest group-hover:bg-forest-100/70',
-              )}
-            >
-              <Icon className="h-[18px] w-[18px]" aria-hidden />
-            </span>
-            <span className="min-w-0">
-              <span className="block text-[14px] font-semibold leading-tight">{label}</span>
-              <span id={`role-hint-${role}`} className={clsx('mt-0.5 block text-[12px] leading-snug', active ? 'text-white/70' : 'text-ink-muted')}>
-                {hint}
-              </span>
-            </span>
-            <span
-              aria-hidden
-              className={clsx(
-                'absolute right-2 top-2 grid h-4 w-4 place-items-center rounded-full transition-all duration-150',
-                active ? 'scale-100 bg-gold text-forest opacity-100' : 'scale-50 opacity-0',
-              )}
-            >
-              <Check className="h-2.5 w-2.5" strokeWidth={3.5} />
-            </span>
-          </button>
-        );
-      })}
-    </div>
-  );
-}
+const SUPPORT = 'Create quizzes, explore ideas and track progress together.';
 
 function BrandPanel() {
   return (
-    <aside className="relative hidden overflow-hidden bg-forest text-ivory lg:block" aria-label={`${APP_NAME} overview`}>
-      <div className="pattern-grid absolute inset-0" aria-hidden />
-      {/* Soft vignette keeps the grid from competing with the copy */}
-      <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_30%_100%,rgba(12,44,37,0.85),transparent_60%)]" aria-hidden />
-      <div className="relative flex h-full min-h-screen flex-col px-12 py-9 xl:px-16 2xl:px-20">
-        <Brand light subtitle="Tuition centre learning portal" />
+    <aside className="lp-panel relative hidden overflow-hidden lg:sticky lg:top-0 lg:block lg:h-screen" aria-label={`${APP_NAME} overview`}>
+      <div className="lp-grid absolute inset-0" aria-hidden />
+      <div className="absolute inset-x-0 bottom-0 h-1/3 bg-gradient-to-t from-black/25 to-transparent" aria-hidden />
+      <div className="relative flex h-full flex-col px-10 py-8 xl:px-14 2xl:px-20">
+        <Brand light subtitle="Learning portal" />
 
-        <div className="flex flex-1 items-center py-6">
-          <LoginIllustration className="w-full max-w-[500px] [max-height:32vh]" />
+        {/* The book scales with the panel width and is capped by viewport height, so it is
+            never cropped and the tagline below always stays on screen. */}
+        <div className="flex min-h-0 flex-1 items-center justify-center py-6">
+          <LoginIllustration className="h-full w-[84%] max-w-[780px] [max-height:min(52vh,600px)]" />
         </div>
 
-        <div className="max-w-[520px] animate-fade-up">
-          <p className="eyebrow !text-gold">For tuition centres</p>
-          <h1 className="mt-3 font-display text-[clamp(2rem,min(3.1vw,5.4vh),3rem)] font-medium leading-[1.08] tracking-[-0.015em] text-ivory">
-            Teaching that adapts.
+        <div className="mx-auto max-w-[680px] pb-4 text-center animate-fade-up">
+          <p className="font-display text-[clamp(2.25rem,min(3.4vw,6.2vh),3.9rem)] font-medium leading-[1.04] tracking-[-0.015em] text-[#F7F3EA]">
+            Every lesson opens
             <br />
-            <span className="text-gold">Progress</span> you can see.
-          </h1>
-          <p className="mt-4 max-w-[440px] text-[15px] leading-relaxed text-ivory/70">
-            One workspace for your centre: classes, assessments built from your own material, and clear insight into how every learner is doing.
+            <em className="font-medium italic text-gold">a new world.</em>
           </p>
+          <p className="mx-auto mt-4 max-w-[460px] text-[clamp(15px,1.1vw,17px)] leading-relaxed text-[#F7F3EA]/72">{SUPPORT}</p>
         </div>
-
-        <ul className="mt-8 flex flex-wrap gap-x-6 gap-y-2 border-t border-ivory/10 pt-5 text-[12.5px] text-ivory/55">
-          {['Accounts issued by your institution', 'Role-based access', 'Each centre’s data kept separate'].map((t) => (
-            <li key={t} className="flex items-center gap-2">
-              <span className="h-1 w-1 rounded-full bg-gold/70" aria-hidden />
-              {t}
-            </li>
-          ))}
-        </ul>
       </div>
     </aside>
   );
 }
 
 export function LoginPage() {
-  const { user, login, loginWithGoogle } = useAuth();
+  const { user, login } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
-  const [forgotOpen, setForgotOpen] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [retryAt, setRetryAt] = useState<number | null>(null);
-  const [googleBusy, setGoogleBusy] = useState(false);
   const [capsLock, setCapsLock] = useState(false);
   const inFlight = useRef(false);
   const waitLeft = useCountdown(retryAt);
 
-  const config = useQuery({ queryKey: ['auth', 'config'], queryFn: () => api.get<AuthConfig>('/auth/config'), staleTime: Infinity, retry: 1 });
-
   const {
     register,
     handleSubmit,
-    watch,
-    setValue,
-    getValues,
     setFocus,
     formState: { errors, isSubmitting },
   } = useForm<z.input<typeof loginSchema>, unknown, LoginInput>({
     resolver: zodResolver(loginSchema),
-    defaultValues: { role: 'student', username: '', password: '', rememberMe: false },
+    defaultValues: { username: '', password: '' },
   });
-  const role = watch('role');
 
   // Clear an expired wait so the error and button reset by themselves. Compare against the
   // clock, not `waitLeft`, which is still 0 on the render right after the wait is set.
@@ -203,10 +100,9 @@ export function LoginPage() {
 
   if (user) return <Navigate to={homeFor(user)} replace />;
 
-  const busy = isSubmitting || googleBusy;
   const waiting = retryAt !== null && (waitLeft > 0 || Date.now() < retryAt);
-  const selected = ROLE_OPTIONS.find((r) => r.role === role)!;
 
+  // `u.role` is the role the server returned for the signed-in account.
   const redirectAfterLogin = (u: SessionUser) => {
     const from = (location.state as { from?: string } | null)?.from;
     const target = !u.mustChangePassword && from?.startsWith(`/${u.role}/`) ? from : homeFor(u);
@@ -214,9 +110,9 @@ export function LoginPage() {
     navigate(target, { replace: true });
   };
 
-  const fail = (err: unknown, fallback?: string) => {
+  const fail = (err: unknown) => {
     const { message, retryAfter } = describeError(err);
-    setFormError(fallback && !(err instanceof ApiError) ? fallback : message);
+    setFormError(message);
     setRetryAt(retryAfter ? Date.now() + retryAfter * 1000 : null);
   };
 
@@ -246,67 +142,49 @@ export function LoginPage() {
     }
   };
 
-  const onGoogle = async (credential?: string) => {
-    if (!credential || inFlight.current) return;
-    inFlight.current = true;
-    setFormError(null);
-    setGoogleBusy(true);
-    try {
-      redirectAfterLogin(await loginWithGoogle({ role, credential, rememberMe: getValues('rememberMe') ?? false }));
-    } catch (err) {
-      setFormError(errorMessage(err, 'Google sign-in failed. Please try again.'));
-    } finally {
-      inFlight.current = false;
-      setGoogleBusy(false);
-    }
-  };
-
   const checkCaps = (e: KeyboardEvent<HTMLInputElement>) => setCapsLock(e.getModifierState?.('CapsLock') ?? false);
   const passwordField = register('password');
 
   return (
-    <div className="min-h-screen bg-ivory lg:grid lg:grid-cols-[minmax(0,1.08fr)_minmax(0,1fr)]">
+    <div className="login-premium min-h-screen lg:grid lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
       <BrandPanel />
 
-      <main className="flex min-h-screen flex-col">
-        {/* Compact brand header for tablet and mobile */}
-        <header className="relative overflow-hidden bg-forest px-5 py-4 text-ivory sm:px-8 sm:py-6 lg:hidden">
-          <div className="pattern-grid absolute inset-0 opacity-70" aria-hidden />
-          <div className="relative flex items-center justify-between gap-4">
-            <Brand light />
-            <p className="hidden text-right font-display text-[17px] leading-snug text-ivory/85 md:block">
-              Teaching that adapts. <span className="text-gold">Progress</span> you can see.
-            </p>
+      <main className="lp-paper relative flex min-h-screen flex-col">
+        {/* Stacked layout below 1024px: the green section, with the whole book, sits above the card */}
+        <header className="lp-panel relative overflow-hidden px-5 pb-16 pt-5 sm:px-8 sm:pb-20 sm:pt-7 lg:hidden">
+          <div className="lp-grid absolute inset-0" aria-hidden />
+          <div className="relative mx-auto max-w-[560px]">
+            <Brand light subtitle="Learning portal" />
+            <div className="mt-2 flex justify-center">
+              <LoginIllustration className="h-auto w-[88%] max-w-[440px] [max-height:34vh]" />
+            </div>
+            <div className="mt-1 text-center">
+              <p className="font-display text-[24px] font-medium leading-[1.1] tracking-[-0.01em] text-[#F7F3EA] sm:text-[30px]">
+                Every lesson opens <em className="whitespace-nowrap italic text-gold">a new world.</em>
+              </p>
+              <p className="mx-auto mt-2 max-w-[420px] text-[13.5px] leading-relaxed text-[#F7F3EA]/70 sm:text-[14.5px]">{SUPPORT}</p>
+            </div>
           </div>
         </header>
 
-        <div className="flex flex-1 items-start justify-center px-5 pb-8 pt-8 sm:px-8 sm:pt-14 lg:items-center lg:py-10">
-          <div className="w-full max-w-[440px]">
-            <div className="animate-fade-up">
-              <p className="eyebrow">Welcome back</p>
-              <h2 className="mt-1.5 font-display text-[30px] font-semibold leading-tight tracking-[-0.01em] sm:text-[34px]">Sign in to {APP_NAME}</h2>
-              <p className="mt-2 text-[14.5px] leading-relaxed text-ink-muted">Choose your account type, then use the credentials your institution gave you.</p>
+        <div className="relative -mt-10 flex flex-1 items-start justify-center px-3.5 pb-8 min-[380px]:px-4 sm:-mt-12 sm:px-8 lg:mt-0 lg:items-center lg:px-5 lg:py-8 xl:px-6 2xl:px-10">
+          <div className="lp-card relative w-full max-w-[480px] overflow-hidden rounded-2xl px-4 pb-6 pt-7 animate-fade-up min-[380px]:px-5 sm:px-8 sm:pb-7 sm:pt-8 lg:max-w-[460px] lg:px-5 xl:px-7">
+            <div className="lp-card-accent absolute inset-x-8 top-0 h-[2px]" aria-hidden />
+
+            <div>
+              <p className="inline-flex items-center gap-2 rounded-full border border-forest/15 bg-forest-50 px-2.5 py-1 text-[11px] font-semibold uppercase tracking-[0.16em] text-forest-700">
+                <span className="h-1.5 w-1.5 rounded-full bg-gold" aria-hidden />
+                Learning Portal
+              </p>
+              <h1 className="mt-4 font-display text-[30px] font-semibold leading-[1.1] tracking-[-0.015em] text-ink sm:text-[34px]">Welcome back</h1>
+              <p className="mt-2 text-[14.5px] leading-relaxed text-ink-muted">Sign in with the username and password your institution gave you.</p>
             </div>
 
-            <form onSubmit={onSubmit} noValidate className="mt-7" aria-busy={busy}>
-              <fieldset disabled={busy} className="space-y-5">
-                <div>
-                  <p id="role-label" className="label">
-                    I am signing in as
-                  </p>
-                  <RoleSelector
-                    value={role}
-                    disabled={busy}
-                    onChange={(r) => {
-                      setValue('role', r, { shouldDirty: true });
-                      if (!retryAt) setFormError(null);
-                    }}
-                  />
-                </div>
-
-                <div aria-live="assertive" aria-atomic="true">
+            <form onSubmit={onSubmit} noValidate className="mt-6 sm:mt-7" aria-busy={isSubmitting}>
+              <fieldset disabled={isSubmitting} className="space-y-[18px]">
+                <div aria-live="assertive" aria-atomic="true" className={formError ? undefined : '-mb-[18px]'}>
                   {formError && (
-                    <div role="alert" className="flex animate-fade-up gap-2.5 rounded-lg border border-danger/25 bg-danger-50 px-3.5 py-3 text-[14px] text-danger">
+                    <div role="alert" className="flex animate-fade-up gap-2.5 rounded-xl border border-danger/25 bg-danger-50 px-3.5 py-3 text-[14px] text-danger">
                       {waiting ? <Clock className="mt-0.5 h-4 w-4 shrink-0" aria-hidden /> : <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden />}
                       <div>
                         <p>{formError}</p>
@@ -323,7 +201,7 @@ export function LoginPage() {
                   autoCorrect="off"
                   spellCheck={false}
                   leading={<User className="h-4 w-4" />}
-                  placeholder={`Your ${selected.label.toLowerCase()} username`}
+                  placeholder="Enter your username"
                   error={errors.username?.message}
                   {...register('username')}
                 />
@@ -349,21 +227,14 @@ export function LoginPage() {
                   )}
                 </div>
 
-                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
-                  <Checkbox label="Keep me signed in" description="For 30 days on this device" {...register('rememberMe')} />
-                  <button type="button" onClick={() => setForgotOpen(true)} className="rounded text-[13.5px] font-medium text-forest underline-offset-4 hover:underline">
-                    Forgot password?
-                  </button>
-                </div>
-
-                <Button type="submit" size="lg" className="group w-full" loading={isSubmitting} disabled={waiting}>
+                <Button type="submit" size="lg" className="lp-submit group w-full rounded-xl" loading={isSubmitting} disabled={waiting}>
                   {isSubmitting ? (
                     'Signing in…'
                   ) : waiting ? (
                     <span className="tabular-nums">Try again in {fmtWait(waitLeft)}</span>
                   ) : (
                     <>
-                      Sign in as {selected.label}
+                      Login
                       <ArrowRight className="h-4 w-4 transition-transform duration-150 group-hover:translate-x-0.5" aria-hidden />
                     </>
                   )}
@@ -371,36 +242,28 @@ export function LoginPage() {
               </fieldset>
             </form>
 
-            {config.data?.googleClientId && (
-              <div className="mt-6">
-                <div className="mb-5 flex items-center gap-3 text-[11.5px] font-medium uppercase tracking-[0.14em] text-ink-muted">
-                  <span className="h-px flex-1 bg-line" /> or <span className="h-px flex-1 bg-line" />
-                </div>
-                <div className={clsx('flex justify-center', busy && 'pointer-events-none opacity-60')} aria-busy={googleBusy}>
-                  <GoogleOAuthProvider clientId={config.data.googleClientId}>
-                    <GoogleLogin onSuccess={(r) => onGoogle(r.credential)} onError={() => setFormError('Google sign-in was cancelled or failed.')} text="continue_with" shape="rectangular" width="360" theme="outline" />
-                  </GoogleOAuthProvider>
-                </div>
-                <p className="mt-2 text-center text-[12px] text-ink-muted">Works only for email addresses registered by your institution.</p>
-              </div>
-            )}
-
-            <div className="mt-8 flex gap-3 border-t border-line pt-5 text-[13px] text-ink-muted">
-              <Lock className="mt-0.5 h-3.5 w-3.5 shrink-0 text-gold-600" aria-hidden />
+            <div className="mt-6 flex gap-3 rounded-xl border border-gold/30 bg-[#FBF6EA] px-4 py-3.5 text-[13px] leading-relaxed text-ink-soft">
+              <span className="mt-0.5 grid h-7 w-7 shrink-0 place-items-center rounded-lg bg-white text-gold-600 shadow-[0_1px_2px_rgba(6,45,41,0.08)]">
+                <Lock className="h-3.5 w-3.5" aria-hidden />
+              </span>
               <p>
-                <span className="font-medium text-ink-soft">Public registration is disabled.</span> Student and teacher accounts are created by your institution; new institutions are onboarded by the platform administrator.
+                <span className="block font-semibold text-ink">Institution access only</span>
+                Student and teacher accounts are created by your institution. New institutions are onboarded by the platform administrator.
               </p>
             </div>
           </div>
         </div>
 
-        <footer className="flex items-center justify-center gap-2 px-5 pb-6 text-[12px] text-ink-muted lg:justify-end lg:px-10">
-          <BrandMark className="h-4 w-4" />
-          <span>© {new Date().getFullYear()} {APP_NAME}</span>
+        <footer className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 px-5 pb-6 text-[12px] text-ink-muted lg:justify-between lg:px-10">
+          <span className="flex items-center gap-2">
+            <BrandMark className="h-4 w-4" />© {new Date().getFullYear()} {APP_NAME}
+          </span>
+          <span className="flex items-center gap-1.5">
+            <ShieldCheck className="h-3.5 w-3.5 text-forest" aria-hidden />
+            Secure, role-based sign-in
+          </span>
         </footer>
       </main>
-
-      <ForgotPasswordModal open={forgotOpen} onClose={() => setForgotOpen(false)} emailAvailable={config.data?.passwordResetByEmail ?? false} initialUsername={getValues('username')} />
     </div>
   );
 }

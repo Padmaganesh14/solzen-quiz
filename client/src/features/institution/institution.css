@@ -1,0 +1,151 @@
+/*
+ * Institution Portal theme. Every selector sits under [data-campus], which AppShell sets only
+ * for institution users, so the other roles cannot be affected. Dialogs render outside the
+ * shell and keep the shared look.
+ *
+ * Imported by main.tsx after styles.css: the shell background has the same specificity as
+ * the .bg-ivory utility, so this file has to come later in the cascade.
+ */
+[data-campus]{--pine:#074637;--edge:#dfe9e3;background:radial-gradient(ellipse at 94% 0%,#d8ede4,transparent 47%),linear-gradient(126deg,#faf9f4,#f1f6f3);color:#172f29}
+[data-campus] .app-sidebar{background:radial-gradient(ellipse at 5% 0%,#125746,transparent 53%),#06372f}
+[data-campus] .app-sidebar-link{border-radius:12px;transition:background .2s,color .2s}
+[data-campus] .app-sidebar-link[aria-current=page]{background:#d9fff120;box-shadow:inset 0 0 0 1px #ffffff12;color:white}
+[data-campus] .app-sidebar-avatar,[data-campus] button[aria-haspopup=menu] span.rounded-full{border-radius:50%;box-shadow:0 0 0 3px #b5d5c54d}
+[data-campus] header.sticky{background:#ffffffc9;backdrop-filter:blur(18px);border-color:var(--edge)}
+[data-campus] [role=menu]{padding:6px;border-radius:16px;box-shadow:0 16px 42px #082e2521}
+[data-campus] [role=menuitem]{border-radius:10px}
+[data-campus] main h1{font-size:clamp(2rem,3vw,2.8rem);letter-spacing:-.035em;color:var(--pine)}
+[data-campus] main .mb-6:has(>div>h1){position:relative;isolation:isolate;padding:clamp(18px,2.4vw,34px);border-radius:22px;border:1px solid #ffffffcf;background:linear-gradient(110deg,#fffefbf0,#e7f4edcf);box-shadow:0 6px 28px #0d433407}
+[data-campus] main h1+p{line-height:1.65;color:#506860}
+[data-campus] main .surface{border-radius:20px;border:1px solid var(--edge);box-shadow:0 10px 32px #123a2c08,0 2px 5px #123a2c04;background:#fffffffa}
+[data-campus] main .surface>header{border-color:var(--edge);padding:20px 24px}
+[data-campus] main :is(input:not([type=checkbox],[type=radio],[type=file]),select,textarea){border-color:#d6e3dc;border-radius:11px;background-color:#fcfefc;min-height:42px;transition:border-color .2s,box-shadow .2s}
+[data-campus] main :is(input,select,textarea):focus-visible{border-color:#19836a;box-shadow:0 0 0 3px #14876520}
+[data-campus] main button.bg-forest{background:linear-gradient(145deg,#10644f,#064234);border-radius:12px;min-height:43px;padding-inline:18px;box-shadow:0 4px 10px #0d4b3924}
+[data-campus] .sz-directory>div:first-child{padding:20px;gap:12px;border-color:var(--edge)}
+[data-campus] .sz-directory>div:first-child>div:first-child{flex:1;min-width:min(100%,240px)}
+[data-campus] main table thead th{background:#f1f6f2;color:#466157;letter-spacing:.065em;font-weight:600;padding-block:15px}
+[data-campus] main table td{padding-block:17px;border-color:#e9efeb}
+[data-campus] main table tbody tr{transition:background .18s}
+[data-campus] main table tbody tr:hover{background:#f4faf6}
+[data-campus] main table :is(td,th):first-child{padding-left:22px}
+[data-campus] main table td button{border-radius:9px}
+[data-campus] main table td button:enabled:hover{background:#e3f2ec;color:#074637}
+[data-campus] .sz-directory td:nth-child(3) span{border-radius:99px;padding:4px 10px}
+[data-campus] .sz-person{display:flex;align-items:center;gap:13px;min-width:160px}
+[data-campus] .sz-person>span{display:grid;place-items:center;flex:none;width:41px;height:41px;background:#daeee5;color:#135a46;border-radius:50%;font-size:13px;font-weight:650;box-shadow:inset 0 0 0 1px #0f49340a}
+[data-campus] .sz-person p:first-child{font-size:15px;font-weight:600;color:#12382e}
+[data-campus] tr:nth-child(3n+2) .sz-person>span{background:#f8eed8;color:#735320}
+[data-campus] tr:nth-child(3n) .sz-person>span{background:#e3edf1;color:#305664}
+@media(min-width:1250px){
+[data-campus] main .mb-6:has(>div>h1):before{content:"";position:absolute;z-index:-1;right:6%;top:0;width:30%;height:100%;opacity:.32;background:center/contain no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 300 160' fill='none' stroke='%235c9983'%3E%3Ccircle cx='155' cy='86' r='73'/%3E%3Ccircle cx='155' cy='86' r='64' stroke-dasharray='2 6'/%3E%3Cpath d='M72 70L155 32 238 70 155 108Z M102 85V106Q155 146 208 106V85 M73 71V115 M69 121L73 110 77 121Z' stroke-width='2'/%3E%3C/svg%3E")}
+[data-campus] main .mb-6:has(>div>h1)>div:first-child{max-width:56%}}
+@media(prefers-reduced-motion:no-preference){
+[data-campus] main .surface,[data-campus] main .mb-6:has(>div>h1){animation:campus-enter .34s ease-out backwards}
+[data-campus] main tbody tr{animation:campus-enter .3s ease-out backwards}
+[data-campus] main tbody tr:nth-child(2){animation-delay:40ms}
+[data-campus] main tbody tr:nth-child(3){animation-delay:80ms}
+[data-campus] main tbody tr:nth-child(n+4){animation-delay:120ms}
+[data-campus] main button.bg-forest{transition:transform .18s}
+[data-campus] main button.bg-forest:enabled:hover{transform:translateY(-2px)}
+}
+@keyframes campus-enter{from{opacity:0;transform:translateY(5px)}}
+[data-campus]{position:relative;isolation:isolate;background:radial-gradient(ellipse at 100% 2%,#b0decc,transparent 51%),radial-gradient(ellipse at 24% 94%,#f7e9cb,transparent 42%),linear-gradient(138deg,#f9faf5 16%,#e1f2ea 68%,#acd7c7);background-attachment:fixed}
+[data-campus]::before,[data-campus]::after{content:"";position:fixed;pointer-events:none;z-index:-1}
+[data-campus]::before{inset:0;background:radial-gradient(#0a5c4621 .8px,transparent 1px) 0 0/19px 19px;mask-image:linear-gradient(135deg,black,transparent 53%,#0009)}
+[data-campus]::after{bottom:-7vh;left:-6vw;width:115vw;height:48vh;background:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1200 360' preserveAspectRatio='none' fill='none' stroke='%23076a54' stroke-opacity='.19' stroke-width='.85'%3E%3Cpath d='M-80 210 C350 -120 610 530 1280 30'/%3E%3Cpath d='M-80 217 C350 -102 610 518 1280 40'/%3E%3Cpath d='M-80 224 C350 -84 610 506 1280 50'/%3E%3Cpath d='M-80 231 C350 -66 610 494 1280 60'/%3E%3Cpath d='M-80 238 C350 -48 610 482 1280 70'/%3E%3Cpath d='M-80 245 C350 -30 610 470 1280 80'/%3E%3Cpath d='M-80 252 C350 -12 610 458 1280 90'/%3E%3Cpath d='M-80 259 C350 6 610 446 1280 100'/%3E%3Cpath d='M-80 266 C350 24 610 434 1280 110'/%3E%3Cpath d='M-80 273 C350 42 610 422 1280 120'/%3E%3Cpath d='M-80 280 C350 60 610 410 1280 130'/%3E%3Cpath d='M-80 287 C350 78 610 398 1280 140'/%3E%3Cpath d='M-80 294 C350 96 610 386 1280 150'/%3E%3Cpath d='M-80 301 C350 114 610 374 1280 160'/%3E%3Cpath d='M-80 308 C350 132 610 362 1280 170'/%3E%3Cpath d='M-80 315 C350 150 610 350 1280 180'/%3E%3Cpath d='M-80 322 C350 168 610 338 1280 190'/%3E%3Cpath d='M-80 329 C350 186 610 326 1280 200'/%3E%3Cpath d='M-80 336 C350 204 610 314 1280 210'/%3E%3Cpath d='M-80 343 C350 222 610 302 1280 220'/%3E%3Cpath d='M-80 350 C350 240 610 290 1280 230'/%3E%3Cpath d='M-80 357 C350 258 610 278 1280 240'/%3E%3Cpath d='M-80 364 C350 276 610 266 1280 250'/%3E%3Cpath d='M-80 371 C350 294 610 254 1280 260'/%3E%3C/svg%3E") center/100% 100% no-repeat}
+[data-campus] main .mb-6:has(>div>h1){background:radial-gradient(ellipse at 80% 115%,#24836b,transparent 60%),linear-gradient(115deg,#062f2a,#095444);border:1px solid #ffffff50;box-shadow:0 12px 30px #0a453519;overflow:hidden}
+[data-campus] main .mb-6 h1{color:#fffdf3}
+[data-campus] main .mb-6 h1+p,[data-campus] main .mb-6 .eyebrow{color:#daeee6}
+[data-campus] main .mb-6:has(>div>h1) button.bg-forest{background:#ffebbc;color:#103d32;border-color:transparent}
+[data-campus] main .mb-6:has(>div>h1)::after{content:"";position:absolute;inset:0;pointer-events:none;z-index:-2;background:repeating-radial-gradient(ellipse at 75% 160%,transparent 0 17px,#fff2bd25 18px,transparent 19px 26px);mask-image:linear-gradient(90deg,transparent 28%,black 100%)}
+[data-campus] main .mb-6:has(>div>h1)::before{filter:brightness(2);opacity:.65}
+[data-campus] main .sz-directory{background:#ffffffed;box-shadow:0 16px 44px #0b463414;border:1px solid #fff}
+@media(prefers-reduced-motion:no-preference){
+[data-campus]::after{animation:campus-tide 16s ease-in-out infinite alternate}
+[data-campus] main .mb-6:has(>div>h1)::before{animation:campus-cap 6s ease-in-out infinite}
+[data-campus] main .mb-6:has(>div>h1)::after{animation:campus-rings 12s ease-in-out infinite alternate}
+}
+@keyframes campus-tide{from{transform:translate3d(-5%,3%,0)}to{transform:translate3d(4%,-8%,0) scaleY(1.13)}}
+@keyframes campus-cap{50%{transform:translateY(-6px) rotate(3deg)}}
+@keyframes campus-rings{to{transform:scale(1.13);opacity:.65}}
+
+/* Banner artwork beside header buttons: laid out between the title and the buttons, so it
+   shrinks when space is short and can never sit behind them. */
+@media (min-width: 1250px) {
+  [data-campus] main .mb-6:has(> div > h1):has(> div + div)::before {
+    position: static;
+    order: 1;
+    flex: 0 1 270px;
+    align-self: stretch;
+    width: auto;
+    height: auto;
+    min-width: 0;
+    margin-block: calc(-1 * clamp(18px, 2.4vw, 34px));
+  }
+  [data-campus] main .mb-6:has(> div > h1):has(> div + div) > div {
+    flex-shrink: 0; /* only the artwork gives way */
+  }
+  [data-campus] main .mb-6:has(> div > h1) > div + div {
+    order: 2;
+  }
+}
+/* Two buttons (Students) leave too little room for the artwork until the window is wider. */
+@media (min-width: 1250px) and (max-width: 1399px) {
+  [data-campus] main .mb-6:has(> div > h1):has(> div + div > button + button)::before {
+    display: none;
+  }
+}
+
+/* Visually hidden column labels are absolutely positioned; without a positioned ancestor they
+   escape the table's own scroll area and widen the whole page. */
+[data-campus] main .overflow-x-auto {
+  position: relative;
+}
+
+/* Phones: tables whose rows have three or more buttons (Students, Teachers, Classes) show the
+   buttons on their own line under the row, so nothing has to be scrolled sideways. The breakpoint
+   matches DataTable's hideOnMobile. */
+@media (max-width: 767px) {
+  [data-campus] main tr:has(> td:last-child button:nth-of-type(3)) {
+    position: relative;
+  }
+  [data-campus] main tr:has(> td:last-child button:nth-of-type(3)) > td:not(:last-child) {
+    padding-bottom: 60px;
+  }
+  [data-campus] main tr > td:last-child:has(button:nth-of-type(3)) {
+    position: absolute;
+    inset: auto 0 0 0;
+    width: auto;
+    padding: 0 14px 12px;
+    border: 0;
+  }
+  [data-campus] main tr > td:last-child:has(button:nth-of-type(3)) > div {
+    justify-content: flex-start;
+    flex-wrap: wrap;
+  }
+  /* The name column takes the space that is left and truncates or wraps inside it. */
+  [data-campus] main tr:has(> td:last-child button:nth-of-type(3)) > td:first-child {
+    width: 100%;
+    max-width: 0;
+    overflow-wrap: anywhere;
+  }
+  [data-campus] main table:has(td:last-child button:nth-of-type(3)) th:last-child {
+    position: absolute;
+    width: 1px;
+    padding: 0;
+    border: 0;
+  }
+  [data-campus] main table:has(td:last-child button:nth-of-type(3)) :is(th, td):not(:first-child, :last-child) {
+    padding-inline: 8px;
+  }
+  [data-campus] .sz-person {
+    min-width: 0;
+  }
+}
+/* Reports tabs: the themed button padding is too wide for the narrowest phones. */
+@media (max-width: 374px) {
+  [data-campus] main [role='tablist'] button {
+    padding-inline: 10px;
+  }
+}

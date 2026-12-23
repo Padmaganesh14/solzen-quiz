@@ -212,9 +212,12 @@ export function MembersPage({ kind }: { kind: Kind }) {
       key: 'name',
       header: 'Name',
       cell: (m) => (
-        <div className="min-w-0">
-          <p className="truncate font-medium">{m.fullName}</p>
-          <p className="truncate text-[12.5px] text-ink-muted">{m.username}{m.email ? ` · ${m.email}` : ''}</p>
+        <div className="sz-person">
+          <span aria-hidden="true">{m.fullName.trim().split(/\s+/).slice(0, 2).map((part) => Array.from(part)[0]).join('').toUpperCase()}</span>
+          <div className="min-w-0">
+            <p className="truncate font-medium">{m.fullName}</p>
+            <p className="truncate text-[12.5px] text-ink-muted">{m.username}{m.email ? ` · ${m.email}` : ''}</p>
+          </div>
         </div>
       ),
     },
@@ -252,7 +255,7 @@ export function MembersPage({ kind }: { kind: Kind }) {
           </>
         }
       />
-      <section className="surface overflow-hidden">
+      <section className="surface overflow-hidden sz-directory">
           <Toolbar>
             <SearchInput value={list.search} onChange={list.setSearch} placeholder={`Search ${kind} by name, username or email`} className="sm:w-80" />
             <Select aria-label="Filter by class" value={list.filters.classId} onChange={(e) => list.setFilter('classId', e.target.value)} className="sm:w-48">

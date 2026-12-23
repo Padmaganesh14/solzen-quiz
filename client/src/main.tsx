@@ -6,6 +6,7 @@ import { AuthProvider } from './lib/auth';
 import { ApiError } from './lib/api';
 import { AppRouter } from './app/router';
 import './styles.css';
+import './features/institution/institution.css';
 
 const queryClient = new QueryClient({
   queryCache: new QueryCache({

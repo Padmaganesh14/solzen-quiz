@@ -1,6 +1,7 @@
 import { Navigate, Route, Routes } from 'react-router-dom';
 import { InAppNotFound } from '@/features/common/ErrorPages';
-import { AssignmentsPage, MaterialsPage, QuizzesPage, TeacherAnalyticsPage, TeacherDashboard, TeacherStudentsPage } from './pages';
+import { AssignmentsPage, MaterialsPage, QuizzesPage, TeacherAnalyticsPage, TeacherStudentsPage } from './pages';
+import { TeacherDashboard } from './dashboard/TeacherDashboard';
 import { EngagementPage } from './EngagementPage';
 import { ExplanationsPage } from './ExplanationsPage';
 import { MasteryPage } from './MasteryPage';

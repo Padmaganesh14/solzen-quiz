@@ -24,7 +24,9 @@ export const passwordSchema = z
   .regex(/[0-9]/, 'Password must include a number');
 
 export const loginSchema = z.object({
-  role: roleSchema,
+  // Not asked for on the login page: the account's own role is used. A client that still sends one
+  // can only narrow the sign-in (a mismatch is refused); it never decides or changes the role.
+  role: roleSchema.optional(),
   username: z.string().trim().toLowerCase().min(1, 'Enter your username').max(120),
   password: z.string().min(1, 'Enter your password').max(128),
   rememberMe: z.boolean().optional().default(false),

@@ -1,29 +1,38 @@
 import type { Config } from 'tailwindcss';
 
+/**
+ * Every colour token reads a CSS variable holding "R G B" channels, so opacity modifiers
+ * (`bg-forest/40`) keep working. The default values live in `:root` in styles.css and are
+ * exactly the Solzen brand colours used by the student, institution and admin areas. The
+ * teacher area swaps them by putting `theme-teacher` (and optionally `theme-dark`) on <html>.
+ */
+const v = (name: string) => `rgb(var(--c-${name}) / <alpha-value>)`;
+
 export default {
   content: ['./index.html', './src/**/*.{ts,tsx}'],
   theme: {
     extend: {
       colors: {
         // Solzen brand tokens. forest-900 is the sidebar; gold is for accents, gold-600 for gold text on white.
-        forest: { DEFAULT: '#103F35', 900: '#0B332C', 700: '#164A3F', 600: '#1F5C50', 500: '#2C7465', 100: '#E3EDE9', 50: '#F0F5F3' },
-        gold: { DEFAULT: '#D5AE62', 600: '#8F6B26', 100: '#F5EBD6', 50: '#FBF6EC' },
-        ivory: '#F7F6F1',
-        // muted is a touch darker than #77837F so small text keeps 4.5:1 contrast on ivory.
-        ink: { DEFAULT: '#182B27', muted: '#66716D', soft: '#4E5A56' },
-        line: '#E6E3DC',
-        success: { DEFAULT: '#1E7A4C', 50: '#E8F4EE' },
-        danger: { DEFAULT: '#B4232C', 50: '#FBECEC' },
-        warning: { DEFAULT: '#9A6400', 50: '#FDF3E1' },
+        forest: { DEFAULT: v('forest'), 900: v('forest-900'), 700: v('forest-700'), 600: v('forest-600'), 500: v('forest-500'), 100: v('forest-100'), 50: v('forest-50') },
+        gold: { DEFAULT: v('gold'), 600: v('gold-600'), 100: v('gold-100'), 50: v('gold-50') },
+        ivory: v('ivory'),
+        ink: { DEFAULT: v('ink'), muted: v('ink-muted'), soft: v('ink-soft') },
+        line: v('line'),
+        // Card and popover surface. White everywhere except the teacher dark theme.
+        white: v('white'),
+        success: { DEFAULT: v('success'), 50: v('success-50') },
+        danger: { DEFAULT: v('danger'), 50: v('danger-50') },
+        warning: { DEFAULT: v('warning'), 50: v('warning-50') },
       },
       fontFamily: {
-        display: ['Fraunces', 'Georgia', 'serif'],
+        display: 'var(--font-display)',
         sans: ['Inter', 'system-ui', 'Segoe UI', 'sans-serif'],
       },
       boxShadow: {
-        card: '0 1px 2px rgba(16,63,53,0.04)',
-        soft: '0 1px 2px rgba(16,63,53,0.04), 0 4px 16px rgba(16,63,53,0.06)',
-        lift: '0 8px 30px rgba(16,63,53,0.10)',
+        card: '0 1px 2px rgb(var(--c-shadow) / 0.04)',
+        soft: '0 1px 2px rgb(var(--c-shadow) / 0.04), 0 4px 16px rgb(var(--c-shadow) / 0.06)',
+        lift: '0 8px 30px rgb(var(--c-shadow) / 0.10)',
       },
       borderRadius: { xl: '0.875rem' },
       keyframes: {

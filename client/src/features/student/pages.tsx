@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import clsx from 'clsx';
-import { BookOpen, CheckCircle2, ClipboardList, Clock, MinusCircle, Trophy, XCircle } from 'lucide-react';
+import { BookOpen, CheckCircle2, ClipboardList, MinusCircle, Trophy, XCircle } from 'lucide-react';
 import { AccuracyList, ChartCard } from '@/components/charts';
 import type { ContentLanguage, FeedbackMode, NavigationPolicy, RecoveryPolicy, ViolationPolicy } from '@portal/shared';
 import { Badge, Button, Card, Checkbox, EmptyState, ErrorState, Notice, PageHeader, Skeleton, type Tone } from '@/components/ui';
@@ -51,9 +51,9 @@ export function StudentQuizzesPage() {
         ))}
       </div>
       {q.error ? <ErrorState message={errorMessage(q.error)} onRetry={() => q.refetch()} /> : q.isLoading ? (
-        <div className="grid gap-3 md:grid-cols-2">{Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="h-32" />)}</div>
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">{Array.from({ length: 4 }).map((_, i) => <Skeleton key={i} className="h-32" />)}</div>
       ) : items.length ? (
-        <div className="grid gap-3 md:grid-cols-2">
+        <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
           {items.map((x) => (
             <Link key={x.id} to={`/student/quizzes/${x.id}`} className="surface group flex flex-col p-4 transition-shadow hover:shadow-soft">
               <div className="flex items-start justify-between gap-3">
@@ -356,22 +356,4 @@ export function StudentProgressPage() {
   );
 }
 
-export function StudentProfilePage() {
-  const q = useQuery({ queryKey: ['student', 'profile'], queryFn: () => api.get<{ user: { fullName: string; username: string; email?: string; lastLoginAt?: string }; classes: string[]; subjects: string[] }>('/student/profile') });
-  const d = q.data;
-  return (
-    <>
-      <PageHeader title="Profile" description="Your details are managed by your institution. Contact them to make changes." actions={<Link to="/change-password"><Button variant="secondary">Change password</Button></Link>} />
-      {q.error ? <ErrorState message={errorMessage(q.error)} /> : !d ? <Skeleton className="h-48" /> : (
-        <Card>
-          <dl className="grid gap-5 sm:grid-cols-2">
-            {[['Full name', d.user.fullName], ['Username', d.user.username], ['Email', d.user.email ?? 'Not on file'], ['Last sign-in', d.user.lastLoginAt ? formatDateTime(d.user.lastLoginAt) : '—'], ['Classes', d.classes.join(', ') || '—'], ['Subjects', d.subjects.join(', ') || '—']].map(([k, v]) => (
-              <div key={k}><dt className="text-[12.5px] text-ink-muted">{k}</dt><dd className="mt-0.5 font-medium">{v}</dd></div>
-            ))}
-          </dl>
-        </Card>
-      )}
-      <p className="mt-4 flex items-center gap-2 text-[13px] text-ink-muted"><Clock className="h-3.5 w-3.5" /> Only you, your teachers and your institution can see your results.</p>
-    </>
-  );
-}
+export { StudentProfilePage } from './profile/ProfilePage';

@@ -5,104 +5,33 @@ import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
 import { toast } from 'sonner';
 import clsx from 'clsx';
-import { BookText, CheckCircle2, Database, FileText, Layers, Loader2, Plus, Sparkles, Trash2, Upload, type LucideIcon } from 'lucide-react';
+import { CheckCircle2, ChevronDown, Database, PencilLine, SlidersHorizontal, Sparkles } from 'lucide-react';
 import { CLASS_BANDS, MAX_QUIZ_PAGES, quizSettingsSchema, type ClassBand, type GenerationRequest } from '@portal/shared';
-import { Badge, Button, Card, Input, Notice, PageHeader, Select, Textarea } from '@/components/ui';
+import { Badge, Button, Input, Modal, Notice, Select, Textarea } from '@/components/ui';
 import { ApiError, api, apiRequest, errorMessage } from '@/lib/api';
-import { UPLOAD_ACCEPT, uploadBody } from '@/lib/uploads';
+import { uploadBody } from '@/lib/uploads';
 import { useTeacherLookups, type GenerationJobView, type Material, type QuizSettingsValues } from './api';
-import { DEFAULT_SETTINGS, QuizSettingsFields } from './QuizSettingsFields';
+import { DEFAULT_SETTINGS, QuizSettingsFields, SubjectField } from './QuizSettingsFields';
+import { Composer, isBusy, needsPages, type Attachment } from './create/Composer';
+import { EssentialSettings, type Deadline } from './create/EssentialSettings';
+import { MaterialsPicker } from './create/MaterialsPicker';
+import { PagePicker, PageRange } from './create/Pages';
+import { TOPIC_MAX, deadlineOf, deadlineProblem, defaultDeadline, detectLanguage, loadPrefs, savePlan, savePrefs, suggestSubject, suggestTitle, topicLines } from './create/helpers';
 
-type Method = 'pdf' | 'topic' | 'topics';
-const isBusy = (m: Pick<Material, 'status'>) => m.status === 'uploaded' || m.status === 'processing';
-/** Settings fields in on-screen order, used to focus the first invalid one. */
-const SETTINGS_ORDER = ['title', 'subjectName', 'language', 'marksPerQuestion', 'negativeMarking', 'durationMinutes', 'maxAttempts'] as const;
+export { parsePages } from './create/Pages';
 
-const METHODS: Array<{ id: Method; label: string; hint: string; icon: LucideIcon }> = [
-  { id: 'pdf', label: 'From a PDF, photos or text', hint: 'Use your own material', icon: FileText },
-  { id: 'topic', label: 'Single topic', hint: 'One focused topic', icon: BookText },
-  { id: 'topics', label: 'Multiple topics', hint: 'A combined quiz', icon: Layers },
-];
+/*
+ * Quiz creation as a conversational composer. The teacher attaches material (or types a topic),
+ * optionally says what to focus on, sets the deadline, time to solve and attempts, and clicks
+ * Generate. Title and subject are suggested only from reliable sources; every other setting keeps
+ * its default and lives under Advanced settings. Generation, the question bank, caching, page
+ * selection for long files and saving the draft use the same endpoints as before.
+ */
 
-/** "12-30, 45" → page numbers, or null when the text is not a valid list for this file. */
-export function parsePages(text: string, pageCount: number): number[] | null {
-  const out = new Set<number>();
-  for (const part of text.split(',').map((x) => x.trim()).filter(Boolean)) {
-    const m = /^(\d{1,4})(?:\s*[-–]\s*(\d{1,4}))?$/.exec(part);
-    if (!m) return null;
-    const from = Number(m[1]);
-    const to = Number(m[2] ?? m[1]);
-    if (from < 1 || to < from || to > pageCount) return null;
-    for (let n = from; n <= to; n++) out.add(n);
-  }
-  return [...out].sort((a, b) => a - b);
-}
-
-/** Long textbooks: the teacher types the pages, and only those are read. */
-function PageRange({ pageCount, onChange }: { pageCount: number; onChange: (p: number[]) => void }) {
-  const [text, setText] = useState('');
-  const parsed = parsePages(text, pageCount);
-  const error = parsed === null ? `Use page numbers from 1 to ${pageCount}, such as 12-30, 45` : parsed.length > MAX_QUIZ_PAGES ? `Choose up to ${MAX_QUIZ_PAGES} pages. You chose ${parsed.length}.` : undefined;
-  return (
-    <div className="space-y-1">
-      <Input
-        label="Pages for this quiz"
-        id="quiz-source-pages"
-        placeholder="12-30, 45"
-        value={text}
-        error={error}
-        onChange={(e) => {
-          setText(e.target.value);
-          const next = parsePages(e.target.value, pageCount);
-          onChange(next && next.length <= MAX_QUIZ_PAGES ? next : []);
-        }}
-      />
-      <p className="text-[12.5px] text-ink-muted">This file has {pageCount} pages. Choose up to {MAX_QUIZ_PAGES}; only those pages are read.</p>
-    </div>
-  );
-}
-
-function PagePicker({ materialId, selected, onChange }: { materialId: string; selected: number[]; onChange: (p: number[]) => void }) {
-  const q = useQuery({ queryKey: ['teacher', 'material', materialId], queryFn: () => api.get<{ material: Material; pages: Array<{ n: number; chars: number; preview: string }> }>(`/teacher/materials/${materialId}`) });
-  const [preview, setPreview] = useState<number | null>(null);
-  if (q.isLoading) return <p className="text-[13.5px] text-ink-muted">Loading pages…</p>;
-  if (q.error) return <Notice tone="danger">{errorMessage(q.error)}</Notice>;
-  const pages = q.data!.pages;
-  const shown = pages.find((p) => p.n === preview);
-  return (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-[13.5px] text-ink-soft">{selected.length ? `${selected.length} of ${pages.length} pages selected` : `All ${pages.length} pages will be used`}</p>
-        <div className="flex gap-2">
-          <Button size="sm" variant="ghost" onClick={() => onChange([])}>Use all pages</Button>
-        </div>
-      </div>
-      <div className="flex flex-wrap gap-1.5" role="group" aria-label="Pages">
-        {pages.map((p) => {
-          const on = selected.includes(p.n);
-          return (
-            <button
-              key={p.n}
-              type="button"
-              aria-pressed={on}
-              onClick={() => onChange(on ? selected.filter((x) => x !== p.n) : [...selected, p.n].sort((a, b) => a - b))}
-              onMouseEnter={() => setPreview(p.n)}
-              onFocus={() => setPreview(p.n)}
-              className={clsx('h-9 min-w-9 rounded-md border px-2 text-[13px] tabular-nums transition-colors', on ? 'border-forest bg-forest text-white' : p.chars < 40 ? 'border-line bg-ivory text-ink-muted' : 'border-line bg-white hover:border-forest-500/50')}
-              title={p.chars < 40 ? 'Little or no text on this page' : undefined}
-            >
-              {p.n}
-            </button>
-          );
-        })}
-      </div>
-      <div className="rounded-lg border border-line bg-ivory/60 p-3">
-        <p className="eyebrow mb-1">{shown ? `Page ${shown.n} preview` : 'Hover a page to preview its extracted text'}</p>
-        <p className="max-h-40 overflow-y-auto whitespace-pre-wrap text-[13px] text-ink-soft">{shown ? shown.preview || 'No text found on this page.' : ''}</p>
-      </div>
-    </div>
-  );
-}
+const QUESTION_TYPE_LABEL: Record<GenerationRequest['questionType'], string> = { mcq_single: 'multiple-choice', numeric: 'number-answer', true_false: 'true-or-false' };
+/** One toast for "can’t generate yet", dismissed once generation starts. */
+const BLOCKED = 'quiz-blocked';
+let tempId = 0;
 
 export function QuizBuilderPage() {
   const navigate = useNavigate();
@@ -111,76 +40,111 @@ export function QuizBuilderPage() {
   const materials = useQuery({
     queryKey: ['teacher', 'materials'],
     queryFn: () => api.get<{ items: Material[] }>('/teacher/materials'),
-    // Poll while a PDF is still being read (scanned PDFs continue with OCR in the background).
+    // Poll while a file is still being read (scanned files continue with OCR in the background).
     refetchInterval: (q) => (q.state.data?.items.some(isBusy) ? 2000 : false),
   });
-  const [method, setMethod] = useState<Method>('topic');
-  const [topic, setTopic] = useState('');
-  const [topics, setTopics] = useState([{ name: '', weight: 1 }, { name: '', weight: 1 }]);
-  const [distribution, setDistribution] = useState<'even' | 'weighted'>('even');
-  const [materialId, setMaterialId] = useState('');
-  const [pages, setPages] = useState<number[]>([]);
+
+  const prefs = useMemo(loadPrefs, []);
+  const form = useForm<QuizSettingsValues>({ resolver: zodResolver(quizSettingsSchema) as never, defaultValues: { ...DEFAULT_SETTINGS, ...prefs }, shouldFocusError: false });
+
+  const [text, setText] = useState('');
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [composerError, setComposerError] = useState<string | null>(null);
+  const [pagesFor, setPagesFor] = useState<string | null>(null);
+  const [pickerOpen, setPickerOpen] = useState(false);
+  const [pasteOpen, setPasteOpen] = useState(false);
+  const [pasted, setPasted] = useState('');
+  const [deadline, setDeadline] = useState<Deadline>(() => defaultDeadline());
+  const [classId, setClassId] = useState('');
+  const [detailsOpen, setDetailsOpen] = useState(false);
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [questionCount, setQuestionCount] = useState(10);
   const [optionCount, setOptionCount] = useState(4);
   const [questionType, setQuestionType] = useState<GenerationRequest['questionType']>('mcq_single');
   const [classBand, setClassBand] = useState<ClassBand | ''>('');
-  const [instructions, setInstructions] = useState('');
+  const [distribution, setDistribution] = useState<'even' | 'weighted'>('even');
+  const [weights, setWeights] = useState<number[]>([]);
   const [jobId, setJobId] = useState<string | null>(null);
-  const [sourceError, setSourceError] = useState<string | null>(null);
   const idempotency = useRef<string>(crypto.randomUUID());
-  const fileInput = useRef<HTMLInputElement>(null);
-  const [pasting, setPasting] = useState(false);
-  const [pasted, setPasted] = useState('');
-  /** A PDF uploaded from this page that is still being processed; selected automatically when ready. */
-  const [pendingMaterial, setPendingMaterial] = useState<string | null>(null);
+  const textareaRef = useRef<HTMLTextAreaElement>(null);
 
-  // Focus is handled by `focusFirstInvalid` so the source step (above the settings) is considered too.
-  const form = useForm<QuizSettingsValues>({ resolver: zodResolver(quizSettingsSchema) as never, defaultValues: DEFAULT_SETTINGS, shouldFocusError: false });
-  const focusFirstInvalidSetting = () => {
-    const first = SETTINGS_ORDER.find((name) => form.getFieldState(name).invalid);
-    if (first) form.setFocus(first);
+  const classes = useMemo(() => lookups.data?.classes ?? [], [lookups.data]);
+  // One class: chosen automatically. Several: the teacher picks one.
+  useEffect(() => {
+    if (classes.length === 1) setClassId(classes[0].id);
+  }, [classes]);
+
+  // Keep each attached material in step with the list (reading progress, ready, failed).
+  useEffect(() => {
+    const items = materials.data?.items;
+    if (!items) return;
+    setAttachments((list) =>
+      list.map((a) => {
+        if (!a.material) return a;
+        const fresh = items.find((m) => m.id === a.material!.id);
+        return fresh && fresh !== a.material ? { ...a, material: fresh } : a;
+      }),
+    );
+  }, [materials.data]);
+
+  const readyMaterials = attachments.map((a) => a.material).filter((m): m is Material => m?.status === 'ready');
+  const lines = topicLines(text);
+  const topicMode = attachments.length === 0;
+  const multiTopic = topicMode && lines.length >= 2 && lines.every((l) => l.length <= TOPIC_MAX);
+  const tooLongForTopic = topicMode && lines.length === 1 && lines[0].length > TOPIC_MAX;
+
+  // Suggestions: only from the material or the typed topic, and never over the teacher's own edits.
+  const subjectSuggestion = useMemo(() => suggestSubject(readyMaterials, lookups.data), [readyMaterials.map((m) => m.id + (m.subjectName ?? '')).join(), lookups.data]); // eslint-disable-line react-hooks/exhaustive-deps
+  const titleSuggestion = attachments.length ? suggestTitle(readyMaterials, '') : suggestTitle([], text);
+  useEffect(() => {
+    if (!form.getFieldState('title').isDirty) form.setValue('title', titleSuggestion, { shouldDirty: false, shouldValidate: form.formState.isSubmitted });
+  }, [titleSuggestion]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (form.getFieldState('subjectName').isDirty) return;
+    form.setValue('subjectId', subjectSuggestion?.subjectId, { shouldDirty: false });
+    form.setValue('subjectName', subjectSuggestion?.subjectName ?? '', { shouldDirty: false, shouldValidate: form.formState.isSubmitted });
+  }, [subjectSuggestion]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (form.getFieldState('language').isDirty) return;
+    const lang = detectLanguage([text, ...readyMaterials.map((m) => m.title)].join(' '));
+    form.setValue('language', lang ?? DEFAULT_SETTINGS.language, { shouldDirty: false });
+  }, [text, readyMaterials.map((m) => m.id).join()]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => setWeights((w) => lines.map((_, i) => w[i] ?? 1)), [lines.length]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  /** Adds a material as the quiz's source. One material per quiz in this phase: a new one replaces the old. */
+  const attach = (a: Attachment) => {
+    setComposerError(null);
+    const old = attachments.find((x) => x.key !== a.key);
+    if (old) toast.info(`Replaced ${old.name}. Each quiz uses one material.`);
+    setAttachments([a]);
   };
-  const readyMaterials = useMemo(() => materials.data?.items.filter((m) => m.status === 'ready') ?? [], [materials.data]);
 
-  /** The chosen file when it is too long to use whole. */
-  const longMaterial = readyMaterials.find((m) => m.id === materialId && m.pageCount > MAX_QUIZ_PAGES);
-
-  // Add a file, photos or text without leaving the builder; text is extracted (or OCR'd) by the existing materials service.
-  const uploadPdf = useMutation({
-    mutationFn: async (source: File[] | string) => {
+  const upload = useMutation({
+    mutationFn: async ({ source }: { key: string; source: File[] | string }) => {
       const subjectName = form.getValues('subjectName') || undefined;
       if (typeof source === 'string') return api.post<{ material: Material }>('/teacher/materials/text', { text: source, subjectName });
       return api.post<{ material: Material }>('/teacher/materials', await uploadBody(source, { subjectName }));
     },
-    onSuccess: ({ material: m }) => {
+    onSuccess: ({ material: m }, { key }) => {
       qc.setQueryData<{ items: Material[] }>(['teacher', 'materials'], (old) => ({ items: [m, ...(old?.items ?? []).filter((x) => x.id !== m.id)] }));
       void qc.invalidateQueries({ queryKey: ['teacher', 'materials'] });
-      setSourceError(null);
-      if (m.status === 'ready') {
-        setMaterialId(m.id);
-        setPages([]);
-        toast.success(`${m.title}: ${m.pageCount} pages ready`);
-      } else if (isBusy(m)) {
-        setPendingMaterial(m.id);
-        toast.info(`Reading the pages of ${m.title}…`);
-      } else {
-        setSourceError(m.status === 'needs_ocr' ? 'No text could be read from this file (it looks scanned, and OCR is turned off on this server).' : (m.error ?? 'This file could not be processed.'));
-      }
+      setAttachments((list) => list.map((a) => (a.key === key ? { ...a, uploading: false, material: m, name: m.title || a.name } : a)));
+      if (m.status === 'ready') toast.success(`${m.title}: ${m.pageCount} page${m.pageCount === 1 ? '' : 's'} ready`);
     },
-    onError: (e) => setSourceError(errorMessage(e)),
+    onError: (e, { key }) => setAttachments((list) => list.map((a) => (a.key === key ? { ...a, uploading: false, error: errorMessage(e) } : a))),
   });
-  useEffect(() => {
-    if (!pendingMaterial) return;
-    const m = materials.data?.items.find((x) => x.id === pendingMaterial);
-    if (!m || isBusy(m)) return;
-    setPendingMaterial(null);
-    if (m.status === 'ready') {
-      setMaterialId(m.id);
-      setPages([]);
-      toast.success(`${m.title}: ${m.pageCount} pages ready`);
-    } else setSourceError(m.error ?? 'No text could be read from this file.');
-  }, [materials.data, pendingMaterial]);
-  const pending = pendingMaterial ? materials.data?.items.find((x) => x.id === pendingMaterial) : undefined;
+
+  const onFiles = (files: File[]) => {
+    const key = `up-${++tempId}`;
+    const photos = files.every((f) => /^image\//.test(f.type));
+    attach({ key, origin: 'upload', name: photos && files.length > 1 ? `${files.length} photos` : files[0].name, uploading: true, pages: [] });
+    upload.mutate({ key, source: files });
+  };
+  const attachText = (value: string) => {
+    const key = `up-${++tempId}`;
+    attach({ key, origin: 'upload', name: 'Pasted text', uploading: true, pages: [] });
+    upload.mutate({ key, source: value });
+  };
 
   const job = useQuery({
     queryKey: ['teacher', 'job', jobId],
@@ -188,38 +152,40 @@ export function QuizBuilderPage() {
     enabled: Boolean(jobId),
     refetchInterval: (q) => (q.state.data && ['succeeded', 'failed'].includes(q.state.data.status) ? false : 1200),
   });
-
   useEffect(() => {
     if (job.data?.status === 'failed') toast.error(job.data.error ?? 'Generation failed');
   }, [job.data?.status, job.data?.error]);
 
-  /** Validates the source step. Returns the source, or the id of the element to focus with an error. */
-  const buildSource = (): { source: GenerationRequest['source'] } | { error: string; focusId: string } => {
-    if (method === 'pdf') {
-      if (!materialId) return { error: pendingMaterial ? 'Wait until the file has been read' : readyMaterials.length ? 'Choose a material' : 'Add a file, photos or text first, or pick another source', focusId: 'quiz-source-material' };
-      if (longMaterial && !pages.length) return { error: `Choose the pages to use (up to ${MAX_QUIZ_PAGES})`, focusId: 'quiz-source-pages' };
-      return { source: { method: 'pdf', materialId, pages: pages.length ? pages : undefined } };
+  /** The generation source, or a message for the composer. */
+  const buildSource = (): { source: GenerationRequest['source']; instructions?: string } | { error: string } => {
+    const a = attachments[0];
+    if (a) {
+      if (a.uploading) return { error: `Wait until ${a.name} has uploaded` };
+      if (a.error || !a.material) return { error: `${a.name} can’t be used. Remove it and attach another file.` };
+      if (isBusy(a.material)) return { error: `Wait until ${a.name} has been read` };
+      if (a.material.status !== 'ready') return { error: `No text could be read from ${a.name}. Remove it and attach another file.` };
+      if (needsPages(a)) return { error: `${a.name} has ${a.material.pageCount} pages. Choose up to ${MAX_QUIZ_PAGES} pages to use.` };
+      const instructions = text.trim();
+      if (instructions.length > 1000) return { error: 'Keep the instructions under 1,000 characters' };
+      return { source: { method: 'pdf', materialId: a.material.id, pages: a.pages.length ? a.pages : undefined }, instructions: instructions || undefined };
     }
-    if (method === 'topic') {
-      if (topic.trim().length < 2) return { error: 'Enter a topic (at least 2 characters)', focusId: 'quiz-source-topic' };
-      return { source: { method: 'topic', topic: topic.trim() } };
-    }
-    const list = topics.filter((t) => t.name.trim().length >= 2);
-    if (list.length < 2) {
-      const firstEmpty = Math.max(0, topics.findIndex((t) => t.name.trim().length < 2));
-      return { error: 'Enter at least two topics', focusId: `quiz-source-topic-${firstEmpty}` };
-    }
-    return { source: { method: 'topics', distribution, topics: list.map((t) => ({ name: t.name.trim(), weight: t.weight })) } };
+    if (!lines.length) return { error: 'Attach your teaching material, or describe a topic for the quiz' };
+    if (tooLongForTopic) return { error: `A topic can be up to ${TOPIC_MAX} characters. Use the text as material instead, or shorten it.` };
+    if (lines.some((l) => l.length < 2)) return { error: 'Each topic needs at least 2 characters' };
+    if (lines.length === 1) return { source: { method: 'topic', topic: lines[0] } };
+    if (lines.length > 12) return { error: 'Use up to 12 topics, one per line' };
+    return { source: { method: 'topics', distribution, topics: lines.map((name, i) => ({ name, weight: distribution === 'weighted' ? (weights[i] ?? 1) : 1 })) } };
   };
 
   const start = useMutation({
     mutationFn: async (body: GenerationRequest) => {
       // Only the chosen pages of a long textbook are read; scanned ones take a few seconds each.
-      if (longMaterial && body.source.method === 'pdf') {
-        let { material: m } = await api.post<{ material: Material }>(`/teacher/materials/${longMaterial.id}/pages`, { pages: body.source.pages });
+      const long = attachments[0]?.material;
+      if (long && long.pageCount > MAX_QUIZ_PAGES && body.source.method === 'pdf') {
+        let { material: m } = await api.post<{ material: Material }>(`/teacher/materials/${long.id}/pages`, { pages: body.source.pages });
         while (isBusy(m)) {
           await new Promise((r) => setTimeout(r, 2000));
-          m = (await api.get<{ material: Material }>(`/teacher/materials/${longMaterial.id}`)).material;
+          m = (await api.get<{ material: Material }>(`/teacher/materials/${long.id}`)).material;
         }
         if (m.status !== 'ready') throw new ApiError(422, 'PAGES_UNREADABLE', m.error ?? 'The chosen pages could not be read.');
       }
@@ -229,189 +195,389 @@ export function QuizBuilderPage() {
     onError: (e) => toast.error(errorMessage(e)),
   });
 
+  const rememberPrefs = () => savePrefs({ durationMinutes: form.getValues('durationMinutes') ?? null, maxAttempts: form.getValues('maxAttempts') });
+  /** Keeps the class and deadline for the Assign dialog, where the teacher confirms them. */
+  const keepPlan = (quizId: string) => savePlan(quizId, { classId: classId || null, dueAt: deadlineOf(deadline.date, deadline.time)?.toISOString() ?? null });
+
   const save = useMutation({
     mutationFn: (settings: QuizSettingsValues) => api.post<{ quiz: { id: string } }>('/teacher/quizzes', { settings, jobId: jobId ?? undefined }),
     onSuccess: (r) => {
+      rememberPrefs();
+      keepPlan(r.quiz.id);
       toast.success('Draft saved. Review the questions before publishing.');
       navigate(`/teacher/quizzes/${r.quiz.id}/edit`);
     },
     onError: (e) => toast.error(errorMessage(e)),
   });
 
+  /** Opens the details or advanced panel holding the first invalid setting, then focuses it. */
+  const focusInvalid = () => {
+    const st = (n: keyof QuizSettingsValues) => form.getFieldState(n).invalid;
+    if (st('subjectName') || st('title') || st('language')) {
+      setDetailsOpen(true);
+      const target = st('subjectName') ? 'subjectName' : st('title') ? 'title' : 'language';
+      setTimeout(() => form.setFocus(target), 0);
+    } else if (st('durationMinutes') || st('maxAttempts')) {
+      setTimeout(() => form.setFocus(st('durationMinutes') ? 'durationMinutes' : 'maxAttempts'), 0);
+    } else {
+      setAdvancedOpen(true);
+      const first = (['marksPerQuestion', 'negativeMarking', 'passingPercentage', 'violationLimit'] as const).find(st);
+      if (first) setTimeout(() => form.setFocus(first), 0);
+    }
+  };
+
   const onGenerate = () => {
-    // Validate both steps so every problem shows at once, then focus the first one on screen.
     const src = buildSource();
-    setSourceError('error' in src ? src.error : null);
-    const blocked = () => toast.error('Fix the highlighted fields before generating questions');
+    setComposerError('error' in src ? src.error : null);
+    const blocked = (msg = 'Fix the highlighted items before generating questions') => toast.error(msg, { id: BLOCKED });
     return form.handleSubmit(
       (s) => {
         if ('error' in src) {
-          document.getElementById(src.focusId)?.focus();
-          return blocked();
+          textareaRef.current?.focus();
+          return blocked(src.error);
         }
-        const body: GenerationRequest = { subject: s.subjectName, source: src.source, questionCount, difficulty: s.difficulty, questionType, optionCount, language: s.language || 'English', marksPerQuestion: s.marksPerQuestion, instructions: instructions.trim() || undefined, classBand: classBand || undefined };
+        const late = deadlineProblem(deadline.date, deadline.time);
+        if (late) {
+          document.getElementById('quiz-deadline-date')?.focus();
+          return blocked(late);
+        }
+        const body: GenerationRequest = {
+          subject: s.subjectName,
+          source: src.source,
+          questionCount,
+          difficulty: s.difficulty,
+          questionType,
+          optionCount,
+          language: s.language || 'English',
+          marksPerQuestion: s.marksPerQuestion,
+          instructions: src.instructions,
+          classBand: classBand || undefined,
+        };
         // A fresh key per click; re-sending the same click (double submit) is deduplicated server-side.
         idempotency.current = crypto.randomUUID();
         setJobId(null);
+        rememberPrefs();
+        toast.dismiss(BLOCKED);
         start.mutate(body);
       },
       () => {
-        if ('error' in src) document.getElementById(src.focusId)?.focus();
-        else focusFirstInvalidSetting();
-        blocked();
+        if ('error' in src) textareaRef.current?.focus();
+        else focusInvalid();
+        blocked('error' in src ? src.error : undefined);
       },
     )();
   };
 
+  const writeManually = form.handleSubmit((s) => {
+    setJobId(null);
+    rememberPrefs();
+    api
+      .post<{ quiz: { id: string } }>('/teacher/quizzes', { settings: s })
+      .then((r) => {
+        keepPlan(r.quiz.id);
+        navigate(`/teacher/quizzes/${r.quiz.id}/edit`);
+      })
+      .catch((e) => toast.error(errorMessage(e)));
+  }, focusInvalid);
+
   const generating = start.isPending || (Boolean(jobId) && job.data?.status !== 'succeeded' && job.data?.status !== 'failed');
   const result = job.data?.status === 'succeeded' ? job.data : null;
+  // When the questions arrive, bring them into view and move focus there.
+  const resultRef = useRef<HTMLElement>(null);
+  const resultHeading = useRef<HTMLHeadingElement>(null);
+  const resultId = result ? jobId : null;
+  useEffect(() => {
+    if (!resultId) return;
+    const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    resultHeading.current?.focus({ preventScroll: true });
+    resultRef.current?.scrollIntoView?.({ behavior: calm ? 'auto' : 'smooth', block: 'start' });
+  }, [resultId]);
+  const busy = attachments.some((a) => a.uploading || isBusy(a.material));
+  const pagesAttachment = attachments.find((a) => a.key === pagesFor);
+  const libraryReady = (materials.data?.items ?? []).filter((m) => m.status === 'ready');
+
+  const title = form.watch('title');
+  const subjectName = form.watch('subjectName');
+  const language = form.watch('language');
+  const difficulty = form.watch('difficulty');
+  const titleError = form.formState.errors.title?.message;
+  const subjectError = form.formState.errors.subjectName?.message;
+
+  const composerFooter = tooLongForTopic ? (
+    <p className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12.5px] text-ink-muted">
+      That’s longer than a topic.
+      {text.trim().length >= 200 ? (
+        <button
+          type="button"
+          className="font-semibold text-forest underline-offset-2 hover:underline"
+          onClick={() => {
+            attachText(text.trim());
+            setText('');
+          }}
+        >
+          Use this text as the material
+        </button>
+      ) : (
+        <span>Shorten it to a topic, or add more (200+ characters) to use it as material.</span>
+      )}
+    </p>
+  ) : multiTopic ? (
+    <p className="text-[12.5px] text-ink-muted">
+      Each line is a topic: {lines.length} topics, questions shared {distribution === 'even' ? 'evenly' : 'by weight (Advanced settings)'}.
+    </p>
+  ) : null;
 
   return (
-    <>
-      <PageHeader title="Create a quiz" description="Generate questions from your material or topics, review them, then publish when you’re satisfied." actions={<Link to="/teacher/quizzes"><Button variant="secondary">Cancel</Button></Link>} />
+    <div className="mx-auto max-w-[860px]">
+      <header className="relative mb-7 pt-1 text-center sm:mb-9 sm:pt-4">
+        <Link to="/teacher/quizzes" className="t-quiet absolute right-0 top-0 inline-flex h-9 items-center rounded-lg px-2.5 text-[13px] font-medium">
+          Cancel
+        </Link>
+        <p className="t-ai-eyebrow mb-4 inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[11px] font-semibold tracking-[0.12em]">
+          <Sparkles className="h-3 w-3" aria-hidden /> SOLZEN AI
+        </p>
+        <h1 className="font-display text-[28px] font-semibold leading-[1.15] text-ink sm:text-[36px]">Turn your lessons into quizzes.</h1>
+        <p className="mx-auto mt-2.5 max-w-xl text-[15px] text-ink-muted sm:text-[16px]">Add your teaching material. Let SOLZEN prepare the questions.</p>
+      </header>
 
       {lookups.data && !lookups.data.aiConfigured && (
-        <div className="mb-5"><Notice tone="warning" title="AI generation isn’t configured">Previously generated (cached) quizzes still work. To generate new questions, the administrator must set an API key for the configured AI provider (Gemini or OpenAI). You can also write questions manually.</Notice></div>
+        <div className="mb-5">
+          <Notice tone="warning" title="AI generation isn’t configured">
+            Previously generated (cached) quizzes still work. To generate new questions, the administrator must set an API key for the configured AI provider (Gemini or OpenAI). You can also write questions manually.
+          </Notice>
+        </div>
       )}
       {lookups.data?.aiProvider === 'mock' && (
-        <div className="mb-5"><Notice tone="forest" title="Demo mode">The server is using the offline demo generator. Questions are placeholders marked “[Demo]”.</Notice></div>
+        <div className="mb-5">
+          <Notice tone="forest" title="Demo mode">
+            The server is using the offline demo generator. Questions are placeholders marked “[Demo]”.
+          </Notice>
+        </div>
       )}
 
-      <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_380px]">
-        <div className="space-y-6">
-          <Card title="1. Source">
-            <div role="radiogroup" aria-label="Question source" className="grid gap-2.5 sm:grid-cols-3">
-              {METHODS.map(({ id, label, hint, icon: Icon }) => (
-                <button key={id} type="button" role="radio" aria-checked={method === id} onClick={() => setMethod(id)} className={clsx('flex items-center gap-3 rounded-xl border p-3 text-left transition-colors', method === id ? 'border-forest bg-forest-50' : 'border-line hover:border-forest-500/40')}>
-                  <span className={clsx('grid h-9 w-9 place-items-center rounded-lg', method === id ? 'bg-forest text-gold' : 'bg-ivory text-forest')}><Icon className="h-[18px] w-[18px]" /></span>
-                  <span><span className="block text-[14px] font-semibold">{label}</span><span className="block text-[12px] text-ink-muted">{hint}</span></span>
-                </button>
-              ))}
-            </div>
+      <Composer
+        text={text}
+        onText={(t) => {
+          setText(t);
+          if (composerError) setComposerError(null);
+        }}
+        attachments={attachments}
+        onFiles={onFiles}
+        onLibrary={() => setPickerOpen(true)}
+        onPaste={() => setPasteOpen(true)}
+        onRemove={(key) => setAttachments((list) => list.filter((a) => a.key !== key))}
+        onPages={setPagesFor}
+        onGenerate={onGenerate}
+        generating={generating}
+        busy={busy}
+        error={composerError}
+        footer={composerFooter}
+        libraryCount={libraryReady.length}
+        textareaRef={textareaRef}
+      />
 
-            <div className="mt-5 space-y-4">
-              {method === 'pdf' && (
-                <>
-                  {readyMaterials.length > 0 && (
-                    <Select label="Material" id="quiz-source-material" value={materialId} onChange={(e) => { setMaterialId(e.target.value); setPages([]); }}>
-                      <option value="">Choose a material</option>
-                      {readyMaterials.map((m) => <option key={m.id} value={m.id}>{m.title} ({m.pageCount} pages)</option>)}
-                    </Select>
-                  )}
-                  <div className="flex flex-wrap items-center gap-3">
-                    <input ref={fileInput} type="file" accept={UPLOAD_ACCEPT} multiple className="sr-only" aria-label="File or photos" onChange={(e) => { const files = [...(e.target.files ?? [])]; e.target.value = ''; if (files.length) uploadPdf.mutate(files); }} />
-                    <Button id={readyMaterials.length ? undefined : 'quiz-source-material'} variant="secondary" size="sm" icon={Upload} loading={uploadPdf.isPending} onClick={() => fileInput.current?.click()}>
-                      Add a file or photos
-                    </Button>
-                    <Button variant="ghost" size="sm" aria-expanded={pasting} onClick={() => setPasting(!pasting)}>Paste text</Button>
-                    {pending && <span className="flex items-center gap-2 text-[13px] text-ink-muted"><Loader2 className="h-3.5 w-3.5 animate-spin" /> Reading {pending.title}{pending.progress.total ? ` (${pending.progress.done}/${pending.progress.total} pages)` : ''}…</span>}
-                    {!readyMaterials.length && !pending && <span className="text-[12.5px] text-ink-muted">Or manage files in <Link to="/teacher/materials" className="underline">Course materials</Link>.</span>}
-                  </div>
-                  {pasting && (
-                    <div className="space-y-2">
-                      <Textarea label="Text for the quiz" rows={6} value={pasted} onChange={(e) => setPasted(e.target.value)} />
-                      <Button size="sm" variant="secondary" disabled={pasted.trim().length < 200} loading={uploadPdf.isPending} onClick={() => uploadPdf.mutate(pasted, { onSuccess: () => { setPasting(false); setPasted(''); } })}>Use this text</Button>
-                      {pasted.trim().length < 200 && <p className="text-[12.5px] text-ink-muted">Paste at least 200 characters.</p>}
-                    </div>
-                  )}
-                  {materialId && (longMaterial ? <PageRange key={materialId} pageCount={longMaterial.pageCount} onChange={setPages} /> : <PagePicker materialId={materialId} selected={pages} onChange={setPages} />)}
-                  <p className="text-[12.5px] text-ink-muted">Questions are generated only from the text of the selected pages. Large selections are sampled to stay within budget.</p>
-                </>
-              )}
-              {method === 'topic' && <Input label="Topic" id="quiz-source-topic" placeholder="e.g. Solving linear equations in one variable" value={topic} onChange={(e) => setTopic(e.target.value)} />}
-              {method === 'topics' && (
-                <>
-                  <div className="flex flex-wrap items-center gap-4 text-[14px]">
-                    <span className="text-ink-soft">Distribute questions</span>
-                    <label className="flex items-center gap-2"><input type="radio" className="accent-forest" checked={distribution === 'even'} onChange={() => setDistribution('even')} /> Evenly</label>
-                    <label className="flex items-center gap-2"><input type="radio" className="accent-forest" checked={distribution === 'weighted'} onChange={() => setDistribution('weighted')} /> By weight</label>
-                  </div>
-                  <div className="space-y-2">
-                    {topics.map((t, i) => (
-                      <div key={i} className="flex gap-2">
-                        <input id={`quiz-source-topic-${i}`} className="input" placeholder={`Topic ${i + 1}`} aria-label={`Topic ${i + 1}`} value={t.name} onChange={(e) => setTopics(topics.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} />
-                        {distribution === 'weighted' && (
-                          <select aria-label={`Weight for topic ${i + 1}`} className="input w-24" value={t.weight} onChange={(e) => setTopics(topics.map((x, j) => (j === i ? { ...x, weight: Number(e.target.value) } : x)))}>
-                            {[1, 2, 3, 4, 5].map((w) => <option key={w} value={w}>×{w}</option>)}
-                          </select>
-                        )}
-                        <Button variant="ghost" icon={Trash2} aria-label="Remove topic" disabled={topics.length <= 2} onClick={() => setTopics(topics.filter((_, j) => j !== i))} />
-                      </div>
-                    ))}
-                  </div>
-                  <Button variant="secondary" size="sm" icon={Plus} disabled={topics.length >= 12} onClick={() => setTopics([...topics, { name: '', weight: 1 }])}>Add topic</Button>
-                </>
-              )}
-              {sourceError && <p id="quiz-source-error" role="alert" className="text-[13px] text-danger">{sourceError}</p>}
-            </div>
-          </Card>
-
-          <Card title="2. Quiz settings">
-            <QuizSettingsFields form={form} lookups={lookups.data} />
-          </Card>
+      {generating && (
+        <div className="t-progress mt-4 rounded-2xl px-5 py-4 text-[13.5px]">
+          <div role="status" aria-live="polite">
+            <span className="font-medium text-ink">{start.isPending && attachments[0]?.material && attachments[0].material.pageCount > MAX_QUIZ_PAGES ? `Reading the chosen pages of ${attachments[0].name}…` : `Writing ${questionCount} questions${attachments[0] ? ` from ${attachments[0].name}` : ''}…`}</span>
+            <span className="block text-[12.5px] text-ink-muted">This usually takes 10–40 seconds. Your inputs are kept.</span>
+          </div>
+          <ul className="mt-4 space-y-4" aria-hidden>
+            {[78, 64, 71].map((w, i) => (
+              <li key={w} className="t-skel flex gap-3" style={{ animationDelay: `${i * 180}ms` }}>
+                <span className="t-skel-bar h-5 w-5 shrink-0 rounded-md" />
+                <span className="min-w-0 flex-1 space-y-2">
+                  <span className="t-skel-bar block h-3 rounded-full" style={{ width: `${w}%` }} />
+                  <span className="grid grid-cols-2 gap-2">
+                    <span className="t-skel-bar h-6 rounded-md" />
+                    <span className="t-skel-bar h-6 rounded-md" />
+                  </span>
+                </span>
+              </li>
+            ))}
+          </ul>
         </div>
+      )}
+      {start.isError && !generating && (
+        <div className="mt-3">
+          <Notice tone="danger" title="Couldn’t start generation">
+            {errorMessage(start.error)} Your settings are unchanged, so you can try again.
+          </Notice>
+        </div>
+      )}
+      {job.data?.status === 'failed' && (
+        <div className="mt-3">
+          <Notice tone="danger" title="Generation failed">
+            {job.data.error} Your settings are unchanged, so you can try again.
+          </Notice>
+        </div>
+      )}
 
-        <aside className="space-y-6 xl:sticky xl:top-24 xl:self-start">
-          <Card title="3. Generate">
-            <div className="grid grid-cols-2 gap-3">
+      {/* What the AI will do, with the suggested title and subject. */}
+      <section aria-labelledby="details-heading" className="mt-5">
+        <h2 id="details-heading" className="sr-only">
+          Quiz details
+        </h2>
+        <div className="flex flex-wrap items-center justify-center gap-2 text-[13px]">
+          <span className="text-ink-muted">
+            {questionCount} {QUESTION_TYPE_LABEL[questionType]} questions · {difficulty === 'Mixed' ? 'mixed difficulty' : `${difficulty.toLowerCase()} difficulty`} · {language || 'English'}
+          </span>
+          <span className="hidden h-3.5 w-px bg-line sm:inline-block" aria-hidden />
+          <button type="button" onClick={() => setDetailsOpen((v) => !v)} aria-expanded={detailsOpen} aria-controls="quiz-details" className={clsx('t-suggest inline-flex max-w-full items-center gap-1.5 rounded-full px-2.5 py-1', titleError && 't-suggest-warn')}>
+            <span className="shrink-0 text-ink-muted">Title</span>
+            <span className="truncate font-medium text-ink">{title || 'Not set yet'}</span>
+          </button>
+          <button type="button" onClick={() => setDetailsOpen((v) => !v)} aria-expanded={detailsOpen} aria-controls="quiz-details" className={clsx('t-suggest inline-flex max-w-full items-center gap-1.5 rounded-full px-2.5 py-1', (subjectError || !subjectName) && 't-suggest-warn')}>
+            <span className="shrink-0 text-ink-muted">Subject</span>
+            <span className="truncate font-medium text-ink">{subjectName || 'Choose'}</span>
+            {subjectName && subjectSuggestion && subjectSuggestion.subjectName === subjectName && !form.getFieldState('subjectName').isDirty && <span className="shrink-0 text-[11px] text-ink-muted">· {subjectSuggestion.reason.toLowerCase()}</span>}
+          </button>
+          <button type="button" onClick={() => setDetailsOpen((v) => !v)} className="inline-flex items-center gap-1 text-[12.5px] font-semibold text-forest hover:underline" aria-expanded={detailsOpen} aria-controls="quiz-details">
+            <PencilLine className="h-3.5 w-3.5" aria-hidden />
+            {detailsOpen ? 'Hide' : 'Edit'}
+          </button>
+        </div>
+        {detailsOpen && (
+          <div id="quiz-details" className="t-panel mt-3 grid gap-4 rounded-2xl p-4 sm:grid-cols-2 sm:p-5">
+            <Input label="Quiz title" id="quiz-title" required className="sm:col-span-2" error={titleError} hint={titleError ? undefined : 'Suggested from your material or topic. Edit it if you like.'} {...form.register('title')} />
+            <SubjectField form={form} lookups={lookups.data} />
+            <Input label="Language" error={form.formState.errors.language?.message} {...form.register('language')} />
+          </div>
+        )}
+      </section>
+
+      <div className="mt-5">
+        <EssentialSettings
+          form={form}
+          deadline={deadline}
+          onDeadline={setDeadline}
+          classes={classes}
+          classId={classId}
+          onClass={setClassId}
+        />
+      </div>
+
+      {/* Everything else keeps its default unless the teacher opens this. */}
+      <section className="mt-3">
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+          <button type="button" onClick={() => setAdvancedOpen((v) => !v)} aria-expanded={advancedOpen} aria-controls="quiz-advanced" className="t-advanced inline-flex h-10 items-center gap-2 rounded-lg px-2.5 text-[13.5px] font-semibold">
+            <SlidersHorizontal className="h-4 w-4" aria-hidden />
+            Advanced settings
+            <ChevronDown className={clsx('h-4 w-4 transition-transform duration-200', advancedOpen && 'rotate-180')} aria-hidden />
+          </button>
+          <button type="button" className="t-quiet inline-flex h-10 items-center gap-2 rounded-lg px-2.5 text-[13.5px] font-medium" onClick={writeManually}>
+            <PencilLine className="h-4 w-4" aria-hidden />
+            Write questions manually
+          </button>
+        </div>
+        {advancedOpen && (
+          <div id="quiz-advanced" className="t-panel mt-2 space-y-6 rounded-2xl p-4 sm:p-5">
+            <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
               <Input label="Questions" type="number" min={1} max={50} value={questionCount} onChange={(e) => setQuestionCount(Math.max(1, Math.min(50, Number(e.target.value) || 1)))} />
               <Select label="Question type" value={questionType} onChange={(e) => setQuestionType(e.target.value as GenerationRequest['questionType'])}>
                 <option value="mcq_single">Multiple choice</option>
                 <option value="numeric">Number answer</option>
                 <option value="true_false">True or false</option>
               </Select>
-              {questionType !== 'numeric' && (
+              {questionType !== 'numeric' ? (
                 <Select label="Options each" disabled={questionType === 'true_false'} value={questionType === 'true_false' ? 2 : optionCount} onChange={(e) => setOptionCount(Number(e.target.value))}>
-                  {(questionType === 'true_false' ? [2] : [3, 4, 5, 6]).map((n) => <option key={n} value={n}>{n}</option>)}
+                  {(questionType === 'true_false' ? [2] : [3, 4, 5, 6]).map((n) => (
+                    <option key={n} value={n}>
+                      {n}
+                    </option>
+                  ))}
                 </Select>
+              ) : (
+                <div />
               )}
               <Select label="Written for class" value={classBand} onChange={(e) => setClassBand(e.target.value as ClassBand | '')}>
                 <option value="">Any class</option>
-                {CLASS_BANDS.map((b) => <option key={b} value={b}>Class {b}</option>)}
+                {CLASS_BANDS.map((b) => (
+                  <option key={b} value={b}>
+                    Class {b}
+                  </option>
+                ))}
               </Select>
             </div>
-            <Textarea className="mt-4" label="Instructions (optional)" hint="e.g. focus on word problems. Instructions keep the result private to your institution." maxLength={1000} value={instructions} onChange={(e) => setInstructions(e.target.value)} />
-            <Button className="mt-4 w-full" size="lg" icon={Sparkles} loading={generating} onClick={onGenerate}>
-              {generating ? 'Generating…' : result ? 'Generate again' : 'Generate questions'}
-            </Button>
-            {generating && <p className="mt-2 flex items-center gap-2 text-[13px] text-ink-muted"><Loader2 className="h-3.5 w-3.5 animate-spin" /> This usually takes 10–40 seconds. Your inputs are kept.</p>}
-            {start.isError && !generating && <div className="mt-3"><Notice tone="danger" title="Couldn’t start generation">{errorMessage(start.error)} Your settings are unchanged, so you can try again.</Notice></div>}
-            {job.data?.status === 'failed' && <div className="mt-3"><Notice tone="danger" title="Generation failed">{job.data.error} Your settings are unchanged, so you can try again.</Notice></div>}
-            <div className="mt-4 border-t border-line pt-4">
-              <Button
-                variant="ghost"
-                className="w-full"
-                onClick={form.handleSubmit((s) => {
-                  setJobId(null);
-                  api.post<{ quiz: { id: string } }>('/teacher/quizzes', { settings: s }).then((r) => navigate(`/teacher/quizzes/${r.quiz.id}/edit`)).catch((e) => toast.error(errorMessage(e)));
-                }, focusFirstInvalidSetting)}
-              >
-                Write questions manually instead
-              </Button>
+            {multiTopic && (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center gap-4 text-[14px]">
+                  <span className="text-ink-soft">Share questions between topics</span>
+                  <label className="flex items-center gap-2">
+                    <input type="radio" className="accent-forest" checked={distribution === 'even'} onChange={() => setDistribution('even')} /> Evenly
+                  </label>
+                  <label className="flex items-center gap-2">
+                    <input type="radio" className="accent-forest" checked={distribution === 'weighted'} onChange={() => setDistribution('weighted')} /> By weight
+                  </label>
+                </div>
+                {distribution === 'weighted' && (
+                  <ul className="space-y-2">
+                    {lines.map((l, i) => (
+                      <li key={i} className="flex items-center gap-3">
+                        <span className="min-w-0 flex-1 truncate text-[14px]">{l}</span>
+                        <select aria-label={`Weight for ${l}`} className="input w-24" value={weights[i] ?? 1} onChange={(e) => setWeights(weights.map((w, j) => (j === i ? Number(e.target.value) : w)))}>
+                          {[1, 2, 3, 4, 5].map((w) => (
+                            <option key={w} value={w}>
+                              ×{w}
+                            </option>
+                          ))}
+                        </select>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+            <div className="border-t border-line pt-5">
+              <QuizSettingsFields form={form} lookups={lookups.data} hideEssentials />
             </div>
-          </Card>
-        </aside>
-      </div>
+          </div>
+        )}
+      </section>
 
       {result && (
-        <section className="mt-8" aria-live="polite">
-          <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-3">
-              <h2 className="font-display text-[22px] font-semibold">{result.questions.length} questions ready for review</h2>
-              {Boolean(result.bankCount) && <Badge tone="forest"><Database className="h-3 w-3" /> {result.bankCount} approved, from the question bank</Badge>}
-              {result.bankCount === result.questions.length ? null : result.cacheHit ? <Badge tone="gold"><Database className="h-3 w-3" /> Reused from cache, no AI cost</Badge> : <Badge tone="success"><CheckCircle2 className="h-3 w-3" /> Newly generated</Badge>}
-            </div>
-            <Button loading={save.isPending} onClick={form.handleSubmit((s) => save.mutate(s), focusFirstInvalidSetting)}>Save draft & edit</Button>
+        <section ref={resultRef} className="mt-10 scroll-mt-20" aria-labelledby="result-heading">
+          <div className="t-review-bar sticky top-16 z-20 -mx-2 flex flex-wrap items-center justify-between gap-3 px-2 py-3">
+            <h2 id="result-heading" ref={resultHeading} tabIndex={-1} className="font-display text-[19px] font-semibold outline-none focus-visible:ring-0 focus-visible:ring-offset-0 sm:text-[22px]">
+              {result.questions.length} questions ready for review
+            </h2>
+            <Button loading={save.isPending} onClick={form.handleSubmit((s) => save.mutate(s), focusInvalid)}>
+              Save draft & edit
+            </Button>
           </div>
-          {result.warnings.map((w) => <div key={w} className="mb-3"><Notice tone="warning">{w}</Notice></div>)}
+          <div className="mb-4 mt-1 flex flex-wrap items-center gap-2">
+              {Boolean(result.bankCount) && (
+                <Badge tone="forest">
+                  <Database className="h-3 w-3" /> {result.bankCount} approved, from the question bank
+                </Badge>
+              )}
+              {result.bankCount === result.questions.length ? null : result.cacheHit ? (
+                <Badge tone="gold">
+                  <Database className="h-3 w-3" /> Reused from cache, no AI cost
+                </Badge>
+              ) : (
+                <Badge tone="success">
+                  <CheckCircle2 className="h-3 w-3" /> Newly generated
+                </Badge>
+              )}
+          </div>
+          {result.warnings.map((w) => (
+            <div key={w} className="mb-3">
+              <Notice tone="warning">{w}</Notice>
+            </div>
+          ))}
           <ol className="space-y-3">
             {result.questions.map((q, i) => (
-              <li key={q.questionHash} className="surface p-4">
-                <p className="font-medium"><span className="mr-2 text-ink-muted">{i + 1}.</span>{q.question}</p>
+              <li key={q.questionHash} className="surface t-rise p-4 sm:p-5" style={{ animationDelay: `${Math.min(i, 8) * 45}ms` }}>
+                <p className="font-medium">
+                  <span className="mr-2 text-ink-muted">{i + 1}.</span>
+                  {q.question}
+                </p>
                 <ul className="mt-2 grid gap-1.5 sm:grid-cols-2">
                   {q.options.map((o) => (
                     <li key={o.id} className={clsx('rounded-md px-3 py-1.5 text-[14px]', o.id === q.correctOptionId ? 'bg-success-50 font-medium text-success' : 'bg-ivory text-ink-soft')}>
-                      {q.numeric ? 'Answer: ' : `${o.id}. `}{o.text}
+                      {q.numeric ? 'Answer: ' : `${o.id}. `}
+                      {o.text}
                     </li>
                   ))}
                 </ul>
@@ -422,6 +588,61 @@ export function QuizBuilderPage() {
           <p className="mt-4 text-[13px] text-ink-muted">Nothing is visible to students until you publish and assign the quiz.</p>
         </section>
       )}
-    </>
+
+      <MaterialsPicker
+        open={pickerOpen}
+        onClose={() => setPickerOpen(false)}
+        materials={materials.data?.items ?? []}
+        loading={materials.isLoading}
+        attachedIds={attachments.map((a) => a.material?.id).filter((x): x is string => Boolean(x))}
+        onPick={(m) => {
+          setPickerOpen(false);
+          attach({ key: `lib-${m.id}`, origin: 'library', name: m.title, material: m, pages: [] });
+        }}
+      />
+
+      <Modal
+        open={pasteOpen}
+        onClose={() => setPasteOpen(false)}
+        title="Paste text"
+        description="The text is saved to your Materials, then used for this quiz."
+        size="lg"
+        footer={
+          <>
+            <Button variant="secondary" onClick={() => setPasteOpen(false)}>
+              Cancel
+            </Button>
+            <Button
+              disabled={pasted.trim().length < 200}
+              onClick={() => {
+                attachText(pasted.trim());
+                setPasted('');
+                setPasteOpen(false);
+              }}
+            >
+              Use this text
+            </Button>
+          </>
+        }
+      >
+        <Textarea label="Text for the quiz" rows={10} value={pasted} onChange={(e) => setPasted(e.target.value)} hint={pasted.trim().length < 200 ? `Paste at least 200 characters (${pasted.trim().length} so far).` : `${pasted.trim().length.toLocaleString()} characters.`} />
+      </Modal>
+
+      <Modal
+        open={Boolean(pagesAttachment?.material)}
+        onClose={() => setPagesFor(null)}
+        title="Choose pages"
+        description={pagesAttachment ? `${pagesAttachment.name} · ${pagesAttachment.material?.pageCount} pages. Questions are written only from the pages you choose.` : undefined}
+        size="lg"
+        footer={<Button onClick={() => setPagesFor(null)}>Done</Button>}
+      >
+        {pagesAttachment?.material &&
+          (pagesAttachment.material.pageCount > MAX_QUIZ_PAGES ? (
+            <PageRange pageCount={pagesAttachment.material.pageCount} initial={pagesAttachment.pages} onChange={(p) => setAttachments((list) => list.map((a) => (a.key === pagesAttachment.key ? { ...a, pages: p } : a)))} />
+          ) : (
+            <PagePicker materialId={pagesAttachment.material.id} selected={pagesAttachment.pages} onChange={(p) => setAttachments((list) => list.map((a) => (a.key === pagesAttachment.key ? { ...a, pages: p } : a)))} />
+          ))}
+      </Modal>
+    </div>
   );
 }

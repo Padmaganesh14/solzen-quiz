@@ -1,0 +1,284 @@
+/*
+ * Student Portal theme: forest-green sidebar, navy content joined by blue-teal, champagne gold for what matters. Imported only by
+ * the student shell. Every selector is either an `s-` class used only by student components or
+ * sits under `html.theme-student`, so the other roles cannot be affected.
+ *
+ * The html class is absent while an examination is open (see StudentShell), and dialogs render
+ * outside .s-shell, so the quiz-taking screen keeps its original look.
+ */
+.s-shell {
+  --s-bg: #0b1720; /* page */
+  --s-side: #0f212a; /* sidebar and quiet panels */
+  --s-card: #142a35;
+  --s-raised: #1c3843; /* hover, selected and quiz cards */
+  --s-line: rgb(140 190 185 / 0.17);
+  --s-line-strong: rgb(140 190 185 / 0.32);
+  --s-ink: #f5f0e6;
+  --s-soft: #b0b7bf;
+  --s-muted: #b0b7bf;
+  --s-teal: #8fc1bd; /* text and icons */
+  --s-teal-fill: #5f9f9c; /* bars and lines */
+  --s-teal-bg: #1d444a;
+  --s-groove: #0b1a22; /* empty part of a bar */
+  --s-button: #275060;
+  --s-gold: #d8b66a;
+  --s-gold-bg: #33302a;
+  --s-red: #f0aca2;
+  --s-red-bg: #3d2b30;
+  --s-amber: #e2bd79;
+  background-color: #f7f6f1;
+}
+html.theme-student body { background-color: #0b1720; }
+html.theme-student .s-shell { background-color: var(--s-bg); color: var(--s-ink); color-scheme: dark; }
+/* Beside the sidebar the page starts with a green undertone and settles into navy. --s-edge is the
+   sidebar's width, so phones, which have no sidebar, stay plain navy. */
+@media (min-width: 768px) {
+  .s-shell { --s-edge: 80px; }
+  html.theme-student .s-shell { background-image: linear-gradient(90deg, #0d2b2a var(--s-edge), var(--s-bg) calc(var(--s-edge) + 460px)); }
+  html.theme-student .s-shell .s-header { background: linear-gradient(90deg, rgb(13 43 42 / 0.95), rgb(11 23 32 / 0.95) 460px); }
+}
+@media (min-width: 1280px) { .s-shell { --s-edge: 248px; } }
+
+/* ---------------------------------- Shell --------------------------------- */
+.s-soft { color: var(--s-soft); }
+.s-muted { color: var(--s-muted); }
+.s-link { font-weight: 600; color: var(--s-teal); transition: color 180ms ease; }
+.s-link:hover { color: #b5d8d4; text-decoration: underline; text-underline-offset: 3px; }
+.s-rule-b { border-bottom: 1px solid var(--s-line); }
+
+/* Forest green, for the sidebar only. Its avatar is changed just inside it. */
+.s-side { --s-button: #1f5a49; background: #0b3a2f; border-right: 1px solid var(--s-line); color: var(--s-ink); }
+.s-side-muted { color: var(--s-muted); }
+.s-side-foot { border-top: 1px solid var(--s-line); }
+.s-nav { position: relative; display: flex; align-items: center; border: 1px solid transparent; border-radius: 0.75rem; font-size: 14.5px; font-weight: 500; color: var(--s-soft); transition: background-color 180ms ease, border-color 180ms ease, color 180ms ease; }
+.s-nav:hover { background-color: rgb(245 240 230 / 0.06); color: #fff; }
+.s-nav-active, .s-nav-active:hover { background-color: rgb(216 182 106 / 0.12); border-color: rgb(216 182 106 / 0.35); color: var(--s-gold); font-weight: 600; }
+.s-nav-active .s-nav-icon { color: var(--s-gold); }
+
+.s-header { background-color: rgb(11 23 32 / 0.95); backdrop-filter: blur(10px); border-bottom: 1px solid var(--s-line); color: var(--s-ink); }
+.s-crumb { color: var(--s-muted); }
+.s-crumb:hover { color: var(--s-teal); }
+.s-icon-btn { display: grid; height: 44px; width: 44px; place-items: center; border-radius: 0.75rem; color: var(--s-soft); transition: background-color 180ms ease, color 180ms ease; }
+.s-icon-btn:hover, .s-account:hover { background-color: var(--s-raised); color: #fff; }
+.s-dot { height: 9px; width: 9px; border-radius: 99px; background: var(--s-gold); box-shadow: 0 0 0 2px var(--s-bg); }
+.s-account { border-radius: 0.75rem; transition: background-color 180ms ease; }
+.s-avatar { display: grid; height: 36px; width: 36px; place-items: center; border-radius: 99px; background: var(--s-button); color: var(--s-ink); font-size: 13px; font-weight: 600; }
+.s-pop, .s-tip { border: 1px solid var(--s-line-strong); border-radius: 0.75rem; background: var(--s-card); color: var(--s-ink); box-shadow: 0 14px 34px rgb(3 8 15 / 0.5); }
+.s-pop { overflow: hidden; animation: s-in 180ms ease-out both; }
+.s-menu-item { display: flex; width: 100%; min-height: 44px; align-items: center; gap: 0.7rem; padding: 0.5rem 1rem; text-align: left; font-size: 14px; }
+.s-menu-item:hover, .s-note:hover { background-color: rgb(245 240 230 / 0.06); }
+.s-menu-danger { color: var(--s-red); }
+.s-note-unread { background-color: rgb(216 182 106 / 0.09); }
+
+.s-tabbar { background: var(--s-side); border-top: 1px solid var(--s-line); padding-bottom: env(safe-area-inset-bottom); }
+.s-tab { position: relative; display: flex; min-width: 0; flex: 1; flex-direction: column; align-items: center; gap: 3px; padding: 10px 2px 9px; font-size: 11.5px; font-weight: 500; color: var(--s-muted); transition: color 180ms ease; }
+.s-tab::before { content: ''; position: absolute; top: -1px; height: 2px; width: 32px; background: var(--s-gold); opacity: 0; transition: opacity 180ms ease; }
+.s-tab[aria-current='page'] { color: #fff; font-weight: 600; }
+.s-tab[aria-current='page'] svg { color: var(--s-gold); }
+.s-tab[aria-current='page']::before { opacity: 1; }
+
+.s-shell .s-nav:focus-visible, .s-shell .s-tab:focus-visible, .s-shell .s-tabs button:focus-visible { outline: 2px solid var(--s-gold); outline-offset: -3px; box-shadow: none; }
+
+/* -------------------------------- Dashboard ------------------------------- */
+/* The thin inner rule echoes the tooled border on a cloth book cover. */
+.s-hero { border: 1px solid var(--s-line); border-radius: 0.875rem; background: var(--s-side); outline: 1px solid rgb(216 182 106 / 0.2); outline-offset: -7px; }
+.s-book { animation: s-in 300ms ease-out both; }
+/* Upcoming quizzes: the one lifted panel, holding the lightest cards on the page. */
+.s-frame { border: 1px solid var(--s-line-strong); border-radius: 0.875rem; background: var(--s-card); box-shadow: 0 10px 28px rgb(3 8 15 / 0.38); }
+.s-card { border: 1px solid var(--s-line); border-radius: 0.75rem; background: var(--s-card); }
+.s-quiz { border: 1px solid var(--s-line-strong); border-radius: 0.75rem; background: var(--s-raised); }
+.s-quiz-urgent { border-color: rgb(216 182 106 / 0.6); }
+.s-lift { transition: border-color 200ms ease, box-shadow 200ms ease, transform 200ms ease; }
+.s-lift:hover, .s-lift:focus-within { border-color: rgb(140 190 185 / 0.5); box-shadow: 0 6px 16px rgb(3 8 15 / 0.3); transform: translateY(-1px); }
+.s-quiz-urgent:hover, .s-quiz-urgent:focus-within { border-color: var(--s-gold); }
+.s-chip-icon { display: grid; flex-shrink: 0; place-items: center; border-radius: 0.75rem; background: var(--s-raised); color: var(--s-gold); }
+.s-chip-gold { background: var(--s-gold-bg); color: var(--s-gold); }
+.s-chip-lit { border: 1px solid var(--s-line-strong); background: var(--s-side); }
+.s-chip-lit.s-chip-gold { border-color: rgb(216 182 106 / 0.45); background: var(--s-side); }
+.s-chip-round { border-radius: 99px; }
+/* Hexagon badge: a gold shape with a darker one inset, because clip-path cuts off borders. */
+.s-hex { position: relative; display: grid; height: 62px; width: 55px; place-items: center; clip-path: polygon(50% 0, 100% 25%, 100% 75%, 50% 100%, 0 75%, 0 25%); background: #a78e56; color: var(--s-gold); }
+.s-hex::before { content: ''; position: absolute; inset: 2.5px; clip-path: inherit; background: var(--s-side); }
+.s-hex > svg { position: relative; }
+.s-advice { border-radius: 0.75rem; background: var(--s-raised); color: var(--s-ink); }
+.s-rows > li + li { border-top: 1px solid var(--s-line); }
+.s-row { border-radius: 0.6rem; transition: background-color 180ms ease; }
+.s-row:hover { background-color: rgb(245 240 230 / 0.05); }
+.s-row-raised { border: 1px solid var(--s-line); background-color: transparent; }
+.s-row-raised:hover { border-color: var(--s-line-strong); background-color: var(--s-raised); }
+
+.s-btn { display: inline-flex; min-height: 44px; align-items: center; justify-content: center; gap: 0.5rem; border-radius: 0.75rem; padding: 0.5rem 1.1rem; font-size: 14.5px; font-weight: 600; white-space: nowrap; transition: background-color 180ms ease, border-color 180ms ease; }
+.s-btn svg { transition: transform 180ms ease; }
+.s-btn:hover svg { transform: translateX(2px); }
+.s-btn-gold { background: var(--s-gold); color: #121a24; }
+.s-btn-gold:hover { background: #e3c684; }
+.s-btn-quiet { border: 1px solid var(--s-line-strong); color: var(--s-ink); }
+.s-btn-quiet:hover { border-color: rgb(140 190 185 / 0.5); background: rgb(245 240 230 / 0.05); }
+
+.s-tag { display: inline-flex; align-items: center; gap: 0.3rem; border-radius: 0.5rem; padding: 0.2rem 0.55rem; font-size: 12.5px; font-weight: 600; white-space: nowrap; background: var(--s-raised); color: var(--s-soft); }
+.s-tag-teal { background: #16343b; color: #9ccbc6; }
+.s-tag-gold { background: var(--s-gold); color: #121a24; }
+.s-tag-amber { background: #373123; color: var(--s-amber); }
+.s-tag-red { background: var(--s-red-bg); color: var(--s-red); }
+
+.s-tabs { display: flex; gap: 0.25rem; overflow-x: auto; border-bottom: 1px solid var(--s-line); scrollbar-width: none; }
+.s-tabs::-webkit-scrollbar { display: none; }
+.s-tabs button { position: relative; display: inline-flex; min-height: 44px; flex-shrink: 0; align-items: center; gap: 0.5rem; padding: 0 0.85rem; font-size: 14.5px; font-weight: 500; color: var(--s-muted); transition: color 180ms ease; }
+.s-tabs button:hover { color: var(--s-ink); }
+.s-tabs button[aria-selected='true'] { color: #fff; font-weight: 600; }
+.s-tabs button[aria-selected='true']::after { content: ''; position: absolute; inset: auto 0.6rem 0; height: 2px; background: var(--s-gold); }
+.s-count { min-width: 22px; border-radius: 99px; padding: 0 0.4rem; background: var(--s-raised); font-size: 12px; font-weight: 600; line-height: 22px; text-align: center; color: var(--s-soft); }
+.s-count-red { background: var(--s-red-bg); color: var(--s-red); }
+
+.s-track { overflow: hidden; border-radius: 99px; background: var(--s-groove); }
+.s-track > div { height: 100%; border-radius: 99px; background: var(--s-teal-fill); transform-origin: left; animation: s-grow-x 500ms ease-out both; }
+.s-track-gold > div { background: var(--s-gold); }
+.s-bar { border-radius: 4px 4px 0 0; transform-origin: bottom; animation: s-grow-y 500ms ease-out both; }
+.s-foot { border-top: 1px solid var(--s-line); }
+.s-teal { color: var(--s-teal); }
+.s-gold { color: var(--s-gold); }
+.s-red { color: var(--s-red); }
+
+/* --------------------------------- Profile -------------------------------- */
+.s-portrait { display: grid; flex-shrink: 0; place-items: center; border-radius: 99px; background: var(--s-raised); box-shadow: 0 0 0 4px var(--s-side), 0 0 0 5.5px #a78e56; color: var(--s-ink); font-family: Fraunces, Georgia, serif; font-weight: 600; line-height: 1; }
+.s-portrait-draft { box-shadow: 0 0 0 4px var(--s-side), 0 0 0 6px var(--s-gold); }
+.s-photo-badge { position: absolute; right: -2px; bottom: -2px; display: grid; height: 38px; width: 38px; place-items: center; border: 3px solid var(--s-side); border-radius: 99px; background: var(--s-button); color: var(--s-ink); transition: background-color 180ms ease; }
+.s-photo:hover .s-photo-badge { background: #306070; }
+.s-btn-danger { border: 1px solid rgb(240 172 162 / 0.45); background: var(--s-red-bg); color: var(--s-red); }
+.s-btn-danger:hover { background: #4b353b; }
+.s-btn:disabled { cursor: not-allowed; opacity: 0.65; }
+.s-tag-role { background: var(--s-gold-bg); color: var(--s-gold); font-size: 13.5px; }
+.s-status { height: 8px; width: 8px; border-radius: 99px; background: var(--s-amber); }
+.s-status-on { background: var(--s-teal-fill); }
+.s-rows-dl > div + div { border-top: 1px solid var(--s-line); }
+.s-profile-tag { border: 1px solid var(--s-line); border-radius: 0.5rem; background: var(--s-raised); padding: 0.25rem 0.65rem; font-size: 13.5px; font-weight: 500; color: var(--s-ink); }
+
+@keyframes s-in { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes s-grow-x { from { transform: scaleX(0); } }
+@keyframes s-grow-y { from { transform: scaleY(0); } }
+
+/* ------------- Existing student pages: shared components, dark ------------- */
+/* Shared components use fixed light Tailwind colours. These re-map only the ones that appear
+   in the Student Portal, only inside the student shell. */
+html.theme-student .s-shell h1,
+html.theme-student .s-shell h2,
+html.theme-student .s-shell h3,
+html.theme-student .s-shell .text-ink,
+html.theme-student .s-shell .hover\:text-ink:hover { color: var(--s-ink); }
+html.theme-student .s-shell .text-ink-soft,
+html.theme-student .s-shell .label { color: var(--s-soft); }
+html.theme-student .s-shell .text-ink-muted,
+html.theme-student .s-shell .eyebrow,
+html.theme-student .s-shell .disabled\:text-ink-muted:disabled { color: var(--s-muted); }
+html.theme-student .s-shell .text-forest,
+html.theme-student .s-shell .hover\:text-forest:hover,
+html.theme-student .s-shell .group:hover .group-hover\:text-forest { color: var(--s-teal); }
+html.theme-student .s-shell .text-gold-600,
+html.theme-student .s-shell .\!text-gold { color: var(--s-gold) !important; }
+html.theme-student .s-shell .text-success { color: #9ccbc6; }
+html.theme-student .s-shell .text-danger { color: var(--s-red); }
+html.theme-student .s-shell .text-warning { color: var(--s-amber); }
+
+html.theme-student .s-shell .surface { background-color: var(--s-card); border-color: var(--s-line); border-radius: 0.75rem; box-shadow: none; }
+html.theme-student .s-shell .bg-white { background-color: var(--s-card); }
+html.theme-student .s-shell .bg-ivory,
+html.theme-student .s-shell .bg-ivory\/50,
+html.theme-student .s-shell .bg-ivory\/60,
+html.theme-student .s-shell .bg-ivory\/70 { background-color: var(--s-raised); }
+html.theme-student .s-shell .bg-line,
+html.theme-student .s-shell .bg-line\/60,
+html.theme-student .s-shell .bg-line\/70 { background-color: var(--s-groove); }
+html.theme-student .s-shell .bg-forest-50,
+html.theme-student .s-shell .bg-forest-50\/60,
+html.theme-student .s-shell .hover\:bg-forest-50:hover,
+html.theme-student .s-shell .hover\:bg-forest-50\/50:hover { background-color: var(--s-teal-bg); }
+html.theme-student .s-shell .bg-forest { background-color: var(--s-gold); }
+html.theme-student .s-shell .bg-forest.text-white { color: #121a24; }
+html.theme-student .s-shell .bg-forest:disabled { background-color: #544c38; color: #d9d3b8; }
+/* Chosen filters and options are teal, so gold stays for actions. */
+html.theme-student .s-shell [aria-pressed='true'].bg-forest,
+html.theme-student .s-shell [aria-selected='true'].bg-forest { background-color: var(--s-button); color: var(--s-ink); }
+/* The result banner: a large panel with gold and ivory text, not a button. */
+html.theme-student .s-shell .bg-forest.text-ivory { background-color: var(--s-side); }
+html.theme-student .s-shell .hover\:bg-forest-700:hover { background-color: #e3c684; }
+html.theme-student .s-shell .bg-forest-500,
+html.theme-student .s-shell .bg-forest-500\/70 { background-color: var(--s-teal-fill); }
+html.theme-student .s-shell .bg-success-50 { background-color: #16343b; }
+html.theme-student .s-shell .bg-danger-50 { background-color: var(--s-red-bg); }
+html.theme-student .s-shell .bg-warning-50,
+html.theme-student .s-shell .bg-gold-50,
+html.theme-student .s-shell .bg-gold-50\/50,
+html.theme-student .s-shell .hover\:bg-gold-50:hover { background-color: var(--s-gold-bg); }
+html.theme-student .s-shell .bg-gold { background-color: var(--s-gold); }
+html.theme-student .s-shell .bg-gold.text-forest { color: #121a24; }
+html.theme-student .s-shell .hover\:bg-gold-600:hover { background-color: #e3c684; }
+html.theme-student .s-shell .disabled\:bg-gold\/50:disabled { background-color: #544c38; color: #d9d3b8; }
+
+html.theme-student .s-shell .border-line,
+html.theme-student .s-shell .border-line\/60,
+html.theme-student .s-shell .border-forest-100 { border-color: var(--s-line); }
+html.theme-student .s-shell .divide-line > :not([hidden]) ~ :not([hidden]) { border-color: var(--s-line); }
+html.theme-student .s-shell .border-forest,
+html.theme-student .s-shell .border-forest-500,
+html.theme-student .s-shell .hover\:border-forest-500\/40:hover { border-color: #5f93a0; }
+html.theme-student .s-shell .border-gold\/40 { border-color: rgb(216 182 106 / 0.4); }
+html.theme-student .s-shell .border-success\/25,
+html.theme-student .s-shell .border-success\/30,
+html.theme-student .s-shell .border-success\/40,
+html.theme-student .s-shell .border-success\/50 { border-color: rgb(140 190 185 / 0.38); }
+html.theme-student .s-shell .border-danger\/25,
+html.theme-student .s-shell .border-danger\/30,
+html.theme-student .s-shell .border-danger\/40 { border-color: rgb(240 172 162 / 0.4); }
+html.theme-student .s-shell .border-warning\/25 { border-color: rgb(216 182 106 / 0.4); }
+html.theme-student .s-shell .ring-line,
+html.theme-student .s-shell .ring-forest-100,
+html.theme-student .s-shell .ring-gold-100,
+html.theme-student .s-shell .ring-success\/15,
+html.theme-student .s-shell .ring-danger\/15,
+html.theme-student .s-shell .ring-warning\/15 { --tw-ring-color: rgb(245 240 230 / 0.1); }
+html.theme-student .s-shell :focus-visible { --tw-ring-offset-color: var(--s-bg); }
+html.theme-student .s-shell .accent-forest { accent-color: var(--s-teal-fill); }
+
+html.theme-student .s-shell .input { background-color: var(--s-raised); border-color: var(--s-line-strong); color: var(--s-ink); }
+html.theme-student .s-shell .table-head { background-color: var(--s-raised); border-color: var(--s-line); color: var(--s-muted); }
+html.theme-student .s-shell .table-cell { border-color: var(--s-line); }
+
+/* Shared charts set colours as SVG attributes, which CSS can override. */
+html.theme-student .s-shell .surface .recharts-cartesian-grid line,
+html.theme-student .s-shell .surface .recharts-cartesian-axis-line { stroke: var(--s-line); }
+html.theme-student .s-shell .surface .recharts-cartesian-axis-tick-value { fill: var(--s-muted); }
+
+/* The shared chart series colours are fixed greens and browns. */
+html.theme-student .s-shell .surface [fill='#00876A'] { fill: var(--s-teal-fill); }
+html.theme-student .s-shell .surface [stroke='#00876A'] { stroke: var(--s-teal-fill); }
+html.theme-student .s-shell .surface [fill='#B8741A'] { fill: var(--s-gold); }
+html.theme-student .s-shell .surface [stroke='#B8741A'] { stroke: var(--s-gold); }
+html.theme-student .s-shell .surface [style*='rgb(0, 135, 106)'] { background: var(--s-teal-fill) !important; }
+
+/* ------------- Shared change-password page, students only (StudentThemed) ------------- */
+html.theme-student .s-page > .bg-ivory { background-color: var(--s-bg); }
+html.theme-student .s-page header .text-forest { color: var(--s-ink); }
+
+/* Toasts render outside the shell. Sonner reads its colours from these variables. */
+html.theme-student [data-sonner-toaster][data-theme] {
+  --normal-bg: #142a35;
+  --normal-border: #31535c;
+  --normal-text: #f5f0e6;
+  --success-bg: #142a35;
+  --success-border: rgb(140 190 185 / 0.38);
+  --success-text: #9ccbc6;
+  --info-bg: #142a35;
+  --info-border: #31535c;
+  --info-text: #f5f0e6;
+  --warning-bg: #373123;
+  --warning-border: rgb(216 182 106 / 0.4);
+  --warning-text: #e2bd79;
+  --error-bg: #3d2b30;
+  --error-border: rgb(240 172 162 / 0.4);
+  --error-text: #f0aca2;
+  --gray1: #142a35;
+  --gray2: #1c3843;
+  --gray4: #31535c;
+  --gray5: #5f93a0;
+  --gray12: #f5f0e6;
+}
